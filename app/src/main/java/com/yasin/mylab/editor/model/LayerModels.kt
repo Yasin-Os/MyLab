@@ -61,7 +61,7 @@ data class CanvasFilterConfig(
 
 data class ImageLayer(
     override val id: String,
-    override var name: String = "ছবি",
+    override var name: String = "Image",
     override var x: Float = 540f,
     override var y: Float = 540f,
     override var scale: Float = 1f,
@@ -81,7 +81,7 @@ data class ImageLayer(
 
 data class StickerLayer(
     override val id: String,
-    override var name: String = "স্টিকার",
+    override var name: String = "Sticker",
     override var x: Float = 540f,
     override var y: Float = 540f,
     override var scale: Float = 1f,
@@ -104,7 +104,7 @@ enum class ShapeType { RECT, ROUNDED_RECT, CIRCLE, TRIANGLE, STAR, BADGE }
 
 data class ShapeLayer(
     override val id: String,
-    override var name: String = "শেপ",
+    override var name: String = "Shape",
     override var x: Float = 540f,
     override var y: Float = 540f,
     override var scale: Float = 1f,
@@ -155,7 +155,7 @@ data class DrawStroke(
 
 data class DrawLayer(
     override val id: String,
-    override var name: String = "আঁকা লেয়ার",
+    override var name: String = "Drawing",
     override var x: Float = 0f,
     override var y: Float = 0f,
     override var scale: Float = 1f,
@@ -171,6 +171,8 @@ data class DrawLayer(
 }
 
 data class PainterProject(
+    var projectId: String? = null,
+    var projectName: String = "Untitled Project",
     var width: Int = 1080,
     var height: Int = 1080,
     var background: BackgroundConfig = BackgroundConfig(),
@@ -178,6 +180,8 @@ data class PainterProject(
     var layers: MutableList<PainterLayer> = mutableListOf()
 ) {
     fun deepCopy(): PainterProject = PainterProject(
+        projectId = projectId,
+        projectName = projectName,
         width = width,
         height = height,
         background = background.deepCopy(),

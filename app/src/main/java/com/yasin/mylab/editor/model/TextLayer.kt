@@ -16,7 +16,7 @@ import kotlin.math.sin
 
 data class TextLayer(
     override val id: String,
-    override var name: String = "টেক্সট",
+    override var name: String = "Text",
     override var x: Float = 540f,
     override var y: Float = 540f,
     override var scale: Float = 1f,
@@ -24,7 +24,7 @@ data class TextLayer(
     override var opacity: Int = 255,
     override var isVisible: Boolean = true,
     override var isLocked: Boolean = false,
-    var text: String = "নতুন টেক্সট",
+    var text: String = "New Text",
     var textSize: Float = 76f,
     var color: Int = Color.WHITE,
     var gradientColors: IntArray? = null,

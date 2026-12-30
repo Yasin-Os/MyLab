@@ -33,6 +33,8 @@ object ProjectStorage {
     fun projectToJson(project: PainterProject): String {
         val root = JSONObject().apply {
             put("version", VERSION)
+            project.projectId?.let { put("projectId", it) }
+            put("projectName", project.projectName)
             put("width", project.width)
             put("height", project.height)
             put("background", backgroundToJson(project.background))
@@ -47,6 +49,8 @@ object ProjectStorage {
     fun projectFromJson(json: String): PainterProject? = runCatching {
         val root = JSONObject(json)
         val project = PainterProject(
+            projectId = if (root.has("projectId")) root.optString("projectId") else null,
+            projectName = root.optString("projectName", "Untitled Project"),
             width = root.optInt("width", 1080),
             height = root.optInt("height", 1080),
             background = backgroundFromJson(root.optJSONObject("background") ?: JSONObject()),
@@ -252,7 +256,7 @@ object ProjectStorage {
 
     private fun layerFromJson(o: JSONObject): PainterLayer? {
         val id = o.optString("id").ifEmpty { return null }
-        val name = o.optString("name", "লেয়ার")
+        val name = o.optString("name", "Layer")
         val x = o.optDouble("x", 540.0).toFloat()
         val y = o.optDouble("y", 540.0).toFloat()
         val scale = o.optDouble("scale", 1.0).toFloat()
@@ -265,7 +269,7 @@ object ProjectStorage {
             "text" -> TextLayer(
                 id = id, name = name, x = x, y = y, scale = scale, rotation = rotation,
                 opacity = opacity, isVisible = visible, isLocked = locked,
-                text = o.optString("text", "টেক্সট"),
+                text = o.optString("text", "Text"),
                 textSize = o.optDouble("textSize", 72.0).toFloat(),
                 color = o.optInt("color", Color.WHITE),
                 gradientColors = jsonToIntArray(o.optJSONArray("gradientColors")),

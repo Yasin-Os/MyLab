@@ -626,7 +626,7 @@ class PainterCanvasView @JvmOverloads constructor(
         if (drawLayer == null) {
             drawLayer = DrawLayer(
                 id = UUID.randomUUID().toString(),
-                name = "আঁকা লেয়ার"
+                name = "Drawing"
             )
             project.layers.add(drawLayer)
             selectedLayerId = drawLayer.id

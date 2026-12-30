@@ -1,0 +1,20 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.yasin.mylab.app-mergeReleaseResources-25:/values-hdpi-v4/values-hdpi-v4.xml",
+            "map": [
+                {
+                    "source": "/home/antigravity/.gradle/caches/8.13/transforms/a7f06c0314cf3a5c8cf9797438812912/transformed/appcompat-1.7.0/res/values-hdpi-v4/values-hdpi-v4.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endLines": "6",
+                        "endColumns": "13",
+                        "endOffsets": "327"
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -12,6 +12,13 @@ import java.util.UUID
 
 object PresetsAndQuotes {
 
+    data class CanvasPreset(
+        val label: String,
+        val subtitle: String,
+        val width: Int,
+        val height: Int
+    )
+
     data class TextStylePreset(
         val id: String,
         val title: String,
@@ -24,26 +31,42 @@ object PresetsAndQuotes {
         val builder: () -> PainterProject
     )
 
+    val canvasPresets: List<CanvasPreset> = listOf(
+        CanvasPreset("1:1", "Square", 1080, 1080),
+        CanvasPreset("16:9", "YouTube / HD", 1280, 720),
+        CanvasPreset("3:2", "Classic Photo", 1200, 800),
+        CanvasPreset("3:4", "Portrait", 900, 1200),
+        CanvasPreset("4:3", "Standard", 1200, 900),
+        CanvasPreset("4:5", "Social Post", 1080, 1350),
+        CanvasPreset("9:16", "Story / Reel", 1080, 1920)
+    )
+
     val textStylePresets: List<TextStylePreset> = listOf(
-        TextStylePreset("emerald_gold", "এমারেল্ড গোল্ড") { t ->
+        TextStylePreset("emerald_gold", "Emerald Gold") { t ->
             t.gradientColors = intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#F59E0B"))
             t.strokeWidth = 3f
             t.strokeColor = Color.parseColor("#071510")
             t.shadowRadius = 12f
             t.shadowDx = 4f
             t.shadowDy = 6f
+            t.shadowColor = Color.argb(180, 0, 0, 0)
             t.bgEnabled = false
+            t.curveStrength = 0f
             t.presetId = "emerald_gold"
         },
-        TextStylePreset("gold_royal", "রাজকীয় সোনা") { t ->
+        TextStylePreset("gold_royal", "Royal Gold") { t ->
             t.gradientColors = intArrayOf(Color.parseColor("#FDE68A"), Color.parseColor("#D97706"))
             t.strokeWidth = 4f
             t.strokeColor = Color.parseColor("#451A03")
             t.shadowRadius = 16f
+            t.shadowDx = 4f
+            t.shadowDy = 6f
+            t.shadowColor = Color.argb(190, 0, 0, 0)
             t.bgEnabled = false
+            t.curveStrength = 0f
             t.presetId = "gold_royal"
         },
-        TextStylePreset("neon_mint", "নিয়ন মিন্ট") { t ->
+        TextStylePreset("neon_mint", "Neon Mint") { t ->
             t.gradientColors = null
             t.color = Color.parseColor("#6EE7B7")
             t.strokeWidth = 2f
@@ -53,9 +76,22 @@ object PresetsAndQuotes {
             t.shadowDy = 0f
             t.shadowColor = Color.parseColor("#10B981")
             t.bgEnabled = false
+            t.curveStrength = 0f
             t.presetId = "neon_mint"
         },
-        TextStylePreset("box_badge", "বক্স ব্যাজ") { t ->
+        TextStylePreset("neon_pink", "Neon Cyber") { t ->
+            t.gradientColors = intArrayOf(Color.parseColor("#F472B6"), Color.parseColor("#60A5FA"))
+            t.strokeWidth = 2f
+            t.strokeColor = Color.parseColor("#1E1B4B")
+            t.shadowRadius = 22f
+            t.shadowDx = 0f
+            t.shadowDy = 0f
+            t.shadowColor = Color.parseColor("#EC4899")
+            t.bgEnabled = false
+            t.curveStrength = 0f
+            t.presetId = "neon_pink"
+        },
+        TextStylePreset("box_badge", "Box Badge") { t ->
             t.gradientColors = null
             t.color = Color.WHITE
             t.strokeWidth = 0f
@@ -65,15 +101,43 @@ object PresetsAndQuotes {
             t.bgPaddingH = 36f
             t.bgPaddingV = 20f
             t.bgCornerRadius = 24f
+            t.curveStrength = 0f
             t.presetId = "box_badge"
         },
-        TextStylePreset("curve_banner", "বাঁকা ব্যানার") { t ->
+        TextStylePreset("bold_poster", "Bold Poster") { t ->
+            t.gradientColors = null
+            t.color = Color.parseColor("#FEF08A")
+            t.strokeWidth = 8f
+            t.strokeColor = Color.BLACK
+            t.shadowRadius = 10f
+            t.shadowDx = 8f
+            t.shadowDy = 8f
+            t.shadowColor = Color.argb(220, 0, 0, 0)
+            t.bgEnabled = false
+            t.curveStrength = 0f
+            t.presetId = "bold_poster"
+        },
+        TextStylePreset("curve_banner", "Curved Banner") { t ->
             t.gradientColors = intArrayOf(Color.WHITE, Color.parseColor("#A7F3D0"))
             t.strokeWidth = 3f
             t.strokeColor = Color.parseColor("#065F46")
             t.curveStrength = 45f
             t.shadowRadius = 8f
+            t.shadowColor = Color.argb(170, 0, 0, 0)
+            t.bgEnabled = false
             t.presetId = "curve_banner"
+        },
+        TextStylePreset("clean_minimal", "Clean Minimal") { t ->
+            t.gradientColors = null
+            t.color = Color.WHITE
+            t.strokeWidth = 0f
+            t.shadowRadius = 4f
+            t.shadowDx = 2f
+            t.shadowDy = 2f
+            t.shadowColor = Color.argb(120, 0, 0, 0)
+            t.bgEnabled = false
+            t.curveStrength = 0f
+            t.presetId = "clean_minimal"
         }
     )
 
@@ -83,17 +147,20 @@ object PresetsAndQuotes {
     )
 
     val quotes: List<String> = listOf(
-        "“সাফল্য তাদেরই, যারা ধৈর্য ধরে চেষ্টা চালিয়ে যায়।”",
-        "“আজকের ছোট পদক্ষেপই আগামীর বড় অর্জন।”",
-        "“নিজের উপর বিশ্বাস রাখো, পথ নিজেই তৈরি হবে।”",
-        "“সময়ই সবচেয়ে মূল্যবান সম্পদ।”",
-        "“কষ্টের পরেই স্বস্তি আসে।”",
-        "“সৃজনশীলতাই তোমার পরিচয়।”"
+        "\"Success belongs to those who keep going with patience.\"",
+        "\"Small steps today build great achievements tomorrow.\"",
+        "\"Believe in yourself and the path will appear.\"",
+        "\"Time is the most valuable asset you own.\"",
+        "\"After every hardship comes ease.\"",
+        "\"Creativity is intelligence having fun.\"",
+        "\"Design is thinking made visual.\"",
+        "\"Stay focused, stay humble, work hard.\""
     )
 
     val templates: List<TemplatePreset> = listOf(
-        TemplatePreset("islamic_post", "ইসলামিক পোস্ট (১:১)") {
+        TemplatePreset("greeting_card", "Greeting Card (1:1)") {
             val p = PainterProject(
+                projectName = "Greeting Card",
                 width = 1080, height = 1080,
                 background = BackgroundConfig(
                     mode = BackgroundMode.GRADIENT,
@@ -103,29 +170,30 @@ object PresetsAndQuotes {
             )
             p.layers.add(
                 StickerLayer(
-                    id = UUID.randomUUID().toString(), name = "চাঁদ",
+                    id = UUID.randomUUID().toString(), name = "Moon",
                     symbol = "🌙", size = 170f, x = 540f, y = 260f
                 )
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "শিরোনাম",
-                    text = "আলহামদুলিল্লাহ", textSize = 96f, x = 540f, y = 520f,
+                    id = UUID.randomUUID().toString(), name = "Headline",
+                    text = "Alhamdulillah", textSize = 96f, x = 540f, y = 520f,
                     gradientColors = intArrayOf(Color.parseColor("#FDE68A"), Color.parseColor("#F59E0B")),
                     strokeWidth = 3f, strokeColor = Color.parseColor("#022C22"), shadowRadius = 14f
                 )
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "সাবটাইটেল",
-                    text = "সব প্রশংসা আল্লাহর জন্য", textSize = 44f, x = 540f, y = 660f,
+                    id = UUID.randomUUID().toString(), name = "Subtitle",
+                    text = "Gratitude turns what we have into enough", textSize = 40f, x = 540f, y = 660f,
                     color = Color.parseColor("#D1FAE5")
                 )
             )
             p
         },
-        TemplatePreset("quote_card", "উক্তি কার্ড (৪:৫)") {
+        TemplatePreset("quote_card", "Quote Card (4:5)") {
             val p = PainterProject(
+                projectName = "Quote Card",
                 width = 1080, height = 1350,
                 background = BackgroundConfig(
                     mode = BackgroundMode.GRADIENT,
@@ -135,7 +203,7 @@ object PresetsAndQuotes {
             )
             p.layers.add(
                 ShapeLayer(
-                    id = UUID.randomUUID().toString(), name = "কার্ড",
+                    id = UUID.randomUUID().toString(), name = "Card Frame",
                     shapeType = ShapeType.ROUNDED_RECT, width = 880f, height = 760f,
                     x = 540f, y = 675f, fillColor = Color.argb(160, 16, 36, 30),
                     strokeWidth = 3f, strokeColor = Color.parseColor("#F59E0B"), cornerRadius = 48f
@@ -143,22 +211,23 @@ object PresetsAndQuotes {
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "উক্তি",
-                    text = "“নিজের উপর\nবিশ্বাস রাখো”", textSize = 82f, x = 540f, y = 640f,
+                    id = UUID.randomUUID().toString(), name = "Quote",
+                    text = "\"Believe in\nYourself\"", textSize = 84f, x = 540f, y = 640f,
                     color = Color.WHITE, shadowRadius = 10f
                 )
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "স্বাক্ষর",
-                    text = "— MyLab", textSize = 38f, x = 540f, y = 900f,
+                    id = UUID.randomUUID().toString(), name = "Author",
+                    text = "— MyLab Studio", textSize = 38f, x = 540f, y = 900f,
                     color = Color.parseColor("#F59E0B")
                 )
             )
             p
         },
-        TemplatePreset("sale_banner", "অফার ব্যানার (১৬:৯)") {
+        TemplatePreset("sale_banner", "Promo Banner (16:9)") {
             val p = PainterProject(
+                projectName = "Promo Banner",
                 width = 1280, height = 720,
                 background = BackgroundConfig(
                     mode = BackgroundMode.GRADIENT,
@@ -168,7 +237,7 @@ object PresetsAndQuotes {
             )
             p.layers.add(
                 ShapeLayer(
-                    id = UUID.randomUUID().toString(), name = "ব্যাজ",
+                    id = UUID.randomUUID().toString(), name = "Badge",
                     shapeType = ShapeType.BADGE, width = 420f, height = 140f,
                     x = 300f, y = 220f,
                     gradientColors = intArrayOf(Color.parseColor("#F59E0B"), Color.parseColor("#EF4444"))
@@ -176,15 +245,48 @@ object PresetsAndQuotes {
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "অফার",
-                    text = "৫০% ছাড়!", textSize = 72f, x = 300f, y = 220f, color = Color.WHITE
+                    id = UUID.randomUUID().toString(), name = "Discount",
+                    text = "50% OFF!", textSize = 68f, x = 300f, y = 220f, color = Color.WHITE
                 )
             )
             p.layers.add(
                 TextLayer(
-                    id = UUID.randomUUID().toString(), name = "শিরোনাম",
-                    text = "বিশেষ অফার\nআজই কিনুন", textSize = 88f, x = 800f, y = 380f,
+                    id = UUID.randomUUID().toString(), name = "Headline",
+                    text = "SPECIAL OFFER\nSHOP NOW", textSize = 84f, x = 820f, y = 380f,
                     color = Color.WHITE, shadowRadius = 12f
+                )
+            )
+            p
+        },
+        TemplatePreset("youtube_thumb", "Thumbnail (16:9)") {
+            val p = PainterProject(
+                projectName = "Thumbnail",
+                width = 1280, height = 720,
+                background = BackgroundConfig(
+                    mode = BackgroundMode.GRADIENT,
+                    gradientColors = intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#1E3A8A")),
+                    gradientAngle = 45f
+                )
+            )
+            p.layers.add(
+                ShapeLayer(
+                    id = UUID.randomUUID().toString(), name = "Accent Bar",
+                    shapeType = ShapeType.ROUNDED_RECT, width = 620f, height = 130f,
+                    x = 640f, y = 510f, fillColor = Color.parseColor("#F59E0B"), cornerRadius = 24f
+                )
+            )
+            p.layers.add(
+                TextLayer(
+                    id = UUID.randomUUID().toString(), name = "Main Title",
+                    text = "PRO DESIGN", textSize = 112f, x = 640f, y = 290f,
+                    color = Color.WHITE, strokeWidth = 6f, strokeColor = Color.BLACK, shadowRadius = 14f
+                )
+            )
+            p.layers.add(
+                TextLayer(
+                    id = UUID.randomUUID().toString(), name = "CTA",
+                    text = "WATCH FULL GUIDE", textSize = 52f, x = 640f, y = 510f,
+                    color = Color.BLACK
                 )
             )
             p

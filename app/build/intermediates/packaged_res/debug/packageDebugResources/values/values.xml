@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mp_bg_dark">#0D1210</color>
+    <color name="mp_divider">#24332C</color>
+    <color name="mp_emerald">#10B981</color>
+    <color name="mp_emerald_dark">#064E3B</color>
+    <color name="mp_gold">#F59E0B</color>
+    <color name="mp_surface">#141B18</color>
+    <color name="mp_surface_elevated">#1E2823</color>
+    <color name="mp_text_primary">#F3F4F6</color>
+    <color name="mp_text_secondary">#9CA3AF</color>
+    <string name="app_name">MyLab</string>
+    <style name="Theme.MyLab" parent="Theme.AppCompat.NoActionBar"><item name="android:windowBackground">#121212</item></style>
+</resources>
