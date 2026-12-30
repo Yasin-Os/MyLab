@@ -141,10 +141,48 @@ object PresetsAndQuotes {
         }
     )
 
-    val stickers: List<String> = listOf(
-        "⭐", "✨", "🌙", "🕌", "💚", "💛", "🔥", "🎨", "🖌️", "📸",
-        "❤️", "🌿", "🌸", "👑", "💎", "⚡", "🎯", "📌", "✅", "🎉"
+    data class StickerCategory(
+        val name: String,
+        val icon: String,
+        val items: List<String>
     )
+
+    val stickerCategories: List<StickerCategory> = listOf(
+        StickerCategory(
+            "Popular", "⭐",
+            listOf("⭐", "✨", "🔥", "💎", "👑", "⚡", "🎯", "🎉", "✅", "📌", "🏆", "🚀", "💡", "💥", "🌟", "💯")
+        ),
+        StickerCategory(
+            "Festive", "🌙",
+            listOf("🌙", "🕌", "☪️", "🪔", "🏮", "🎆", "🎇", "🎁", "🎈", "🎊", "🎂", "🕯️", "☪", "📿", "🤲", "✨")
+        ),
+        StickerCategory(
+            "Badges", "🏅",
+            listOf("🏅", "🎖️", "🥇", "🥈", "🥉", "🏷️", "🔖", "🎗️", "🎫", "🎟️", "🛡️", "🔰", "⚜️", "♻️", "🆕", "🆓")
+        ),
+        StickerCategory(
+            "Arrows", "➡️",
+            listOf("➡️", "⬅️", "⬆️", "⬇️", "↗️", "↘️", "↙️", "↖️", "↔️", "↕️", "🔄", "↪️", "↩️", "⏩", "⏪", "🔺")
+        ),
+        StickerCategory(
+            "Hearts", "❤️",
+            listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💖", "💝", "💘", "💓", "💞", "💕", "❣️", "🫶")
+        ),
+        StickerCategory(
+            "Nature", "🌿",
+            listOf("🌿", "🌸", "🌺", "🌻", "🌹", "🌷", "🍀", "🍁", "🍂", "🌴", "🌲", "☀️", "🌈", "☁️", "❄️", "🌊")
+        ),
+        StickerCategory(
+            "Creative", "🎨",
+            listOf("🎨", "🖌️", "✏️", "✒️", "📸", "🎬", "🎧", "🎵", "🎸", "📱", "💻", "🖥️", "📊", "📈", "📣", "🔔")
+        ),
+        StickerCategory(
+            "Symbols", "✦",
+            listOf("✦", "✧", "❖", "◈", "◆", "◇", "●", "○", "▲", "△", "★", "☆", "✚", "✖", "∞", "§")
+        )
+    )
+
+    val stickers: List<String> = stickerCategories.flatMap { it.items }
 
     val quotes: List<String> = listOf(
         "\"Success belongs to those who keep going with patience.\"",

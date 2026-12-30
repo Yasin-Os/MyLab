@@ -3,6 +3,7 @@ package com.yasin.mylab.editor.canvas
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -22,7 +23,12 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.yasin.mylab.editor.model.ArrowHeadStyle
+import com.yasin.mylab.editor.model.ArrowLayer
 import com.yasin.mylab.editor.model.BackgroundMode
+import com.yasin.mylab.editor.model.BezierLayer
+import com.yasin.mylab.editor.model.BezierNode
+import com.yasin.mylab.editor.model.BrushMode
 import com.yasin.mylab.editor.model.CanvasFilterConfig
 import com.yasin.mylab.editor.model.DrawLayer
 import com.yasin.mylab.editor.model.DrawStroke
@@ -30,12 +36,12 @@ import com.yasin.mylab.editor.model.ImageLayer
 import com.yasin.mylab.editor.model.PainterLayer
 import com.yasin.mylab.editor.model.PainterProject
 import com.yasin.mylab.editor.model.ShapeLayer
-import com.yasin.mylab.editor.model.ShapeType
 import com.yasin.mylab.editor.model.StickerLayer
+import com.yasin.mylab.editor.model.StrokeStyle
+import com.yasin.mylab.editor.model.TableLayer
 import com.yasin.mylab.editor.model.TextLayer
 import java.io.File
 import java.util.UUID
-import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -69,6 +75,13 @@ class PainterCanvasView @JvmOverloads constructor(
     var brushColor: Int = Color.parseColor("#10B981")
     var brushSize: Float = 18f
     var isEraser: Boolean = false
+    var brushMode: BrushMode = BrushMode.NORMAL
+    var brushBlurRadius: Float = 16f
+    var brushAlpha: Int = 255
+
+    // Bezier interactive edit mode
+    var isBezierEditMode: Boolean = false
+    var isBezierAddPointMode: Boolean = false
 
     // Callbacks
     var onSelectionChanged: ((PainterLayer?) -> Unit)? = null
@@ -97,21 +110,27 @@ class PainterCanvasView @JvmOverloads constructor(
     private val selectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
-        color = Color.parseColor("#10B981") // Emerald
+        color = Color.parseColor("#10B981")
         pathEffect = DashPathEffect(floatArrayOf(14f, 8f), 0f)
     }
     private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#F59E0B") // Gold
+        color = Color.parseColor("#F59E0B")
     }
     private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
         color = Color.parseColor("#111827")
     }
+    private val bezierGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = Color.parseColor("#38BDF8")
+        pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+    }
 
     // Gesture state
-    private enum class TouchAction { NONE, PAN_CANVAS, DRAG_LAYER, TRANSFORM_HANDLE, DRAW_STROKE }
+    private enum class TouchAction { NONE, PAN_CANVAS, DRAG_LAYER, TRANSFORM_HANDLE, DRAW_STROKE, DRAG_BEZIER_NODE }
     private var currentAction = TouchAction.NONE
     private var lastTouchX = 0f
     private var lastTouchY = 0f
@@ -121,6 +140,7 @@ class PainterCanvasView @JvmOverloads constructor(
     private var initialHandleAngle = 0f
     private var activeStroke: DrawStroke? = null
     private var activeDrawLayerId: String? = null
+    private var activeBezierNodeIndex: Int = -1
     private var lastTapTime = 0L
     private var lastTapLayerId: String? = null
 
@@ -310,6 +330,9 @@ class PainterCanvasView @JvmOverloads constructor(
             is ImageLayer -> renderImageLayer(canvas, layer)
             is StickerLayer -> renderStickerLayer(canvas, layer)
             is ShapeLayer -> renderShapeLayer(canvas, layer)
+            is TableLayer -> renderTableLayer(canvas, layer)
+            is BezierLayer -> renderBezierLayer(canvas, layer)
+            is ArrowLayer -> renderArrowLayer(canvas, layer)
             is DrawLayer -> Unit
         }
 
@@ -324,6 +347,11 @@ class PainterCanvasView @JvmOverloads constructor(
         val halfW = layer.baseWidth / 2f
         val halfH = layer.baseHeight / 2f
         val dst = RectF(-halfW, -halfH, halfW, halfH)
+
+        canvas.save()
+        if (layer.flipH || layer.flipV) {
+            canvas.scale(if (layer.flipH) -1f else 1f, if (layer.flipV) -1f else 1f)
+        }
         if (bmp != null) {
             if (layer.cornerRadius > 0f) {
                 val path = Path().apply {
@@ -339,6 +367,20 @@ class PainterCanvasView @JvmOverloads constructor(
         } else {
             p.color = Color.DKGRAY
             canvas.drawRect(dst, p)
+        }
+        canvas.restore()
+
+        if (layer.borderWidth > 0f) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = layer.borderWidth
+                color = applyAlpha(layer.borderColor, layer.opacity)
+            }
+            if (layer.cornerRadius > 0f) {
+                canvas.drawRoundRect(dst, layer.cornerRadius, layer.cornerRadius, borderPaint)
+            } else {
+                canvas.drawRect(dst, borderPaint)
+            }
         }
     }
 
@@ -358,71 +400,283 @@ class PainterCanvasView @JvmOverloads constructor(
         val halfW = layer.width / 2f
         val halfH = layer.height / 2f
         val rect = RectF(-halfW, -halfH, halfW, halfH)
-        val path = buildShapePath(layer.shapeType, rect, layer.cornerRadius)
+        val path = ShapeCatalog.buildPath(layer.shapeType, rect, layer.cornerRadius)
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            val grad = layer.gradientColors
-            if (grad != null && grad.size >= 2) {
-                val tinted = grad.map { applyAlpha(it, layer.opacity) }.toIntArray()
-                shader = LinearGradient(-halfW, -halfH, halfW, halfH, tinted, null, Shader.TileMode.CLAMP)
-            } else {
-                color = applyAlpha(layer.fillColor, layer.opacity)
+        if (layer.fillEnabled) {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                val grad = layer.gradientColors
+                if (grad != null && grad.size >= 2) {
+                    val tinted = grad.map { applyAlpha(it, layer.opacity) }.toIntArray()
+                    shader = LinearGradient(-halfW, -halfH, halfW, halfH, tinted, null, Shader.TileMode.CLAMP)
+                } else {
+                    color = applyAlpha(layer.fillColor, layer.opacity)
+                }
             }
+            canvas.drawPath(path, fillPaint)
         }
-        canvas.drawPath(path, fillPaint)
 
         if (layer.strokeWidth > 0f) {
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = layer.strokeWidth
-                strokeJoin = Paint.Join.ROUND
-                color = applyAlpha(layer.strokeColor, layer.opacity)
+            drawStyledStroke(canvas, path, layer.strokeColor, layer.strokeWidth, layer.strokeStyle, layer.opacity)
+        }
+    }
+
+    private fun drawStyledStroke(
+        canvas: Canvas,
+        path: Path,
+        color: Int,
+        strokeWidth: Float,
+        style: StrokeStyle,
+        opacity: Int
+    ) {
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            this.strokeWidth = strokeWidth
+            this.strokeJoin = Paint.Join.ROUND
+            this.strokeCap = Paint.Cap.ROUND
+            this.color = applyAlpha(color, opacity)
+            this.pathEffect = ShapeCatalog.createStrokePathEffect(style, strokeWidth)
+        }
+        if (style == StrokeStyle.DOUBLE) {
+            strokePaint.strokeWidth = strokeWidth
+            canvas.drawPath(path, strokePaint)
+            val gapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                this.strokeWidth = (strokeWidth * 0.42f).coerceAtLeast(2f)
+                this.strokeJoin = Paint.Join.ROUND
+                this.color = applyAlpha(Color.argb(220, 13, 18, 16), opacity)
             }
+            canvas.drawPath(path, gapPaint)
+        } else {
             canvas.drawPath(path, strokePaint)
         }
     }
 
-    private fun buildShapePath(type: ShapeType, rect: RectF, cornerRadius: Float): Path {
-        val path = Path()
-        when (type) {
-            ShapeType.RECT -> path.addRect(rect, Path.Direction.CW)
-            ShapeType.ROUNDED_RECT -> path.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
-            ShapeType.CIRCLE -> path.addOval(rect, Path.Direction.CW)
-            ShapeType.TRIANGLE -> {
-                path.moveTo(0f, rect.top)
-                path.lineTo(rect.right, rect.bottom)
-                path.lineTo(rect.left, rect.bottom)
-                path.close()
-            }
-            ShapeType.STAR -> {
-                val cx = 0f
-                val cy = 0f
-                val outerR = min(rect.width(), rect.height()) / 2f
-                val innerR = outerR * 0.45f
-                for (i in 0 until 10) {
-                    val r = if (i % 2 == 0) outerR else innerR
-                    val angle = Math.toRadians((i * 36 - 90).toDouble())
-                    val px = (cx + r * cos(angle)).toFloat()
-                    val py = (cy + r * sin(angle)).toFloat()
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+    private fun renderTableLayer(canvas: Canvas, layer: TableLayer) {
+        layer.ensureGridSize()
+        val halfW = layer.width / 2f
+        val halfH = layer.height / 2f
+        val cellW = layer.width / layer.cols
+        val cellH = layer.height / layer.rows
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = layer.borderWidth
+            color = applyAlpha(layer.borderColor, layer.opacity)
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            textSize = layer.textSize
+            textAlign = Paint.Align.CENTER
+        }
+
+        for (r in 0 until layer.rows) {
+            val isHeader = layer.headerRow && r == 0
+            fillPaint.color = applyAlpha(
+                when {
+                    isHeader -> layer.headerBgColor
+                    r % 2 == 1 -> layer.cellBgColor
+                    else -> layer.altRowBgColor
+                },
+                layer.opacity
+            )
+            textPaint.color = applyAlpha(if (isHeader) layer.headerTextColor else layer.textColor, layer.opacity)
+            textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, if (isHeader) Typeface.BOLD else Typeface.NORMAL)
+            val fm = textPaint.fontMetrics
+            val baselineOffset = -(fm.ascent + fm.descent) / 2f
+
+            for (c in 0 until layer.cols) {
+                val left = -halfW + c * cellW
+                val top = -halfH + r * cellH
+                val cellRect = RectF(left, top, left + cellW, top + cellH)
+                canvas.drawRect(cellRect, fillPaint)
+                if (layer.borderWidth > 0f) {
+                    canvas.drawRect(cellRect, borderPaint)
                 }
-                path.close()
-            }
-            ShapeType.BADGE -> {
-                val w = rect.width()
-                val h = rect.height()
-                val notch = w * 0.14f
-                path.moveTo(rect.left, rect.top)
-                path.lineTo(rect.right, rect.top)
-                path.lineTo(rect.right - notch, 0f)
-                path.lineTo(rect.right, rect.bottom)
-                path.lineTo(rect.left, rect.bottom)
-                path.lineTo(rect.left + notch, 0f)
-                path.close()
+
+                val txt = layer.cells.getOrNull(r)?.getOrNull(c).orEmpty()
+                if (txt.isNotEmpty()) {
+                    canvas.save()
+                    canvas.clipRect(left + 6f, top + 4f, left + cellW - 6f, top + cellH - 4f)
+                    canvas.drawText(txt, cellRect.centerX(), cellRect.centerY() + baselineOffset, textPaint)
+                    canvas.restore()
+                }
             }
         }
+    }
+
+    private fun buildBezierPath(layer: BezierLayer): Path {
+        val path = Path()
+        val pts = layer.points
+        if (pts.size < 2) return path
+
+        path.moveTo(pts[0].x, pts[0].y)
+        if (!layer.isSmooth || pts.size == 2) {
+            for (i in 1 until pts.size) {
+                path.lineTo(pts[i].x, pts[i].y)
+            }
+            if (layer.isClosed) path.close()
+            return path
+        }
+
+        val t = layer.tension.coerceIn(0.05f, 0.8f)
+        val count = pts.size
+        val segCount = if (layer.isClosed) count else count - 1
+        for (i in 0 until segCount) {
+            val p0 = pts[if (i == 0) (if (layer.isClosed) count - 1 else 0) else i - 1]
+            val p1 = pts[i]
+            val p2 = pts[(i + 1) % count]
+            val p3 = pts[if (i + 2 >= count) (if (layer.isClosed) (i + 2) % count else count - 1) else i + 2]
+
+            val c1x = p1.x + (p2.x - p0.x) * t * 0.5f
+            val c1y = p1.y + (p2.y - p0.y) * t * 0.5f
+            val c2x = p2.x - (p3.x - p1.x) * t * 0.5f
+            val c2y = p2.y - (p3.y - p1.y) * t * 0.5f
+            path.cubicTo(c1x, c1y, c2x, c2y, p2.x, p2.y)
+        }
+        if (layer.isClosed) path.close()
         return path
+    }
+
+    private fun renderBezierLayer(canvas: Canvas, layer: BezierLayer) {
+        val path = buildBezierPath(layer)
+        if (layer.fillEnabled && layer.points.size >= 3) {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = applyAlpha(layer.fillColor, layer.opacity)
+            }
+            canvas.drawPath(path, fillPaint)
+        }
+        if (layer.strokeWidth > 0f) {
+            drawStyledStroke(canvas, path, layer.strokeColor, layer.strokeWidth, layer.strokeStyle, layer.opacity)
+        }
+    }
+
+    private fun renderArrowLayer(canvas: Canvas, layer: ArrowLayer) {
+        val halfL = layer.length / 2f
+        val startX = -halfL
+        val startY = 0f
+        val endX = halfL
+        val endY = 0f
+        val ctrlX = 0f
+        val ctrlY = -layer.curveAmount
+
+        val shaftPath = Path().apply {
+            moveTo(startX, startY)
+            quadTo(ctrlX, ctrlY, endX, endY)
+        }
+
+        val endAngle = atan2((endY - ctrlY).toDouble(), (endX - ctrlX).toDouble()).toFloat()
+        val startAngle = atan2((startY - ctrlY).toDouble(), (startX - ctrlX).toDouble()).toFloat()
+
+        // Optional outline pass
+        if (layer.outlineWidth > 0f) {
+            val outPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = layer.lineWidth + layer.outlineWidth * 2f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                color = applyAlpha(layer.outlineColor, layer.opacity)
+                pathEffect = ShapeCatalog.createStrokePathEffect(layer.strokeStyle, strokeWidth)
+            }
+            canvas.drawPath(shaftPath, outPaint)
+        }
+
+        // Main shaft
+        drawStyledStroke(canvas, shaftPath, layer.color, layer.lineWidth, layer.strokeStyle, layer.opacity)
+
+        // End head & Start head
+        drawArrowHead(canvas, endX, endY, endAngle, layer.endHead, layer.headSize, layer.lineWidth, layer.color, layer.outlineWidth, layer.outlineColor, layer.opacity)
+        drawArrowHead(canvas, startX, startY, startAngle, layer.startHead, layer.headSize, layer.lineWidth, layer.color, layer.outlineWidth, layer.outlineColor, layer.opacity)
+    }
+
+    private fun drawArrowHead(
+        canvas: Canvas,
+        tipX: Float,
+        tipY: Float,
+        angleRad: Float,
+        style: ArrowHeadStyle,
+        headSize: Float,
+        lineWidth: Float,
+        color: Int,
+        outlineWidth: Float,
+        outlineColor: Int,
+        opacity: Int
+    ) {
+        if (style == ArrowHeadStyle.NONE) return
+        canvas.save()
+        canvas.translate(tipX, tipY)
+        canvas.rotate(Math.toDegrees(angleRad.toDouble()).toFloat())
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            this.color = applyAlpha(color, opacity)
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            this.strokeWidth = lineWidth
+            this.strokeCap = Paint.Cap.ROUND
+            this.strokeJoin = Paint.Join.ROUND
+            this.color = applyAlpha(color, opacity)
+        }
+        val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            this.strokeWidth = outlineWidth * 2f
+            this.strokeJoin = Paint.Join.ROUND
+            this.color = applyAlpha(outlineColor, opacity)
+        }
+
+        when (style) {
+            ArrowHeadStyle.TRIANGLE -> {
+                val p = Path().apply {
+                    moveTo(headSize * 0.25f, 0f)
+                    lineTo(-headSize, -headSize * 0.58f)
+                    lineTo(-headSize * 0.72f, 0f)
+                    lineTo(-headSize, headSize * 0.58f)
+                    close()
+                }
+                if (outlineWidth > 0f) canvas.drawPath(p, outlinePaint)
+                canvas.drawPath(p, fillPaint)
+            }
+            ArrowHeadStyle.OPEN -> {
+                val p = Path().apply {
+                    moveTo(-headSize * 0.85f, -headSize * 0.55f)
+                    lineTo(0f, 0f)
+                    lineTo(-headSize * 0.85f, headSize * 0.55f)
+                }
+                if (outlineWidth > 0f) {
+                    outlinePaint.strokeWidth = lineWidth + outlineWidth * 2f
+                    canvas.drawPath(p, outlinePaint)
+                }
+                canvas.drawPath(p, strokePaint)
+            }
+            ArrowHeadStyle.DIAMOND -> {
+                val p = Path().apply {
+                    moveTo(headSize * 0.45f, 0f)
+                    lineTo(-headSize * 0.2f, -headSize * 0.45f)
+                    lineTo(-headSize * 0.85f, 0f)
+                    lineTo(-headSize * 0.2f, headSize * 0.45f)
+                    close()
+                }
+                if (outlineWidth > 0f) canvas.drawPath(p, outlinePaint)
+                canvas.drawPath(p, fillPaint)
+            }
+            ArrowHeadStyle.CIRCLE -> {
+                val r = headSize * 0.42f
+                if (outlineWidth > 0f) canvas.drawCircle(0f, 0f, r, outlinePaint)
+                canvas.drawCircle(0f, 0f, r, fillPaint)
+            }
+            ArrowHeadStyle.BAR -> {
+                val halfBar = headSize * 0.55f
+                if (outlineWidth > 0f) {
+                    outlinePaint.strokeWidth = lineWidth + outlineWidth * 2f
+                    canvas.drawLine(0f, -halfBar, 0f, halfBar, outlinePaint)
+                }
+                canvas.drawLine(0f, -halfBar, 0f, halfBar, strokePaint)
+            }
+            ArrowHeadStyle.NONE -> Unit
+        }
+        canvas.restore()
     }
 
     private fun renderDrawLayer(canvas: Canvas, layer: DrawLayer) {
@@ -457,32 +711,75 @@ class PainterCanvasView @JvmOverloads constructor(
 
     private fun drawSingleStroke(canvas: Canvas, stroke: DrawStroke, paint: Paint) {
         if (stroke.points.isEmpty()) return
-        paint.strokeWidth = stroke.size
-        if (stroke.isEraser) {
-            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-            paint.color = Color.TRANSPARENT
-        } else {
-            paint.xfermode = null
-            paint.color = stroke.color
-        }
 
+        val path = Path()
         if (stroke.points.size == 1) {
             val pt = stroke.points[0]
-            canvas.drawPoint(pt.first, pt.second, paint)
+            path.moveTo(pt.first, pt.second)
+            path.lineTo(pt.first + 0.5f, pt.second + 0.5f)
+        } else {
+            path.moveTo(stroke.points[0].first, stroke.points[0].second)
+            for (i in 1 until stroke.points.size) {
+                val prev = stroke.points[i - 1]
+                val curr = stroke.points[i]
+                path.quadTo(prev.first, prev.second, (prev.first + curr.first) / 2f, (prev.second + curr.second) / 2f)
+            }
+            val last = stroke.points.last()
+            path.lineTo(last.first, last.second)
+        }
+
+        paint.xfermode = null
+        paint.maskFilter = null
+        paint.pathEffect = null
+
+        if (stroke.isEraser) {
+            paint.strokeWidth = stroke.size
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+            paint.color = Color.TRANSPARENT
+            canvas.drawPath(path, paint)
+            paint.xfermode = null
             return
         }
 
-        val path = Path()
-        path.moveTo(stroke.points[0].first, stroke.points[0].second)
-        for (i in 1 until stroke.points.size) {
-            val prev = stroke.points[i - 1]
-            val curr = stroke.points[i]
-            path.quadTo(prev.first, prev.second, (prev.first + curr.first) / 2f, (prev.second + curr.second) / 2f)
+        val strokeColor = applyAlpha(stroke.color, stroke.alpha)
+        when (stroke.brushMode) {
+            BrushMode.NORMAL -> {
+                paint.strokeWidth = stroke.size
+                paint.color = strokeColor
+                canvas.drawPath(path, paint)
+            }
+            BrushMode.DASHED -> {
+                paint.strokeWidth = stroke.size
+                paint.color = strokeColor
+                paint.pathEffect = DashPathEffect(floatArrayOf(stroke.size * 2.2f, stroke.size * 1.6f), 0f)
+                canvas.drawPath(path, paint)
+                paint.pathEffect = null
+            }
+            BrushMode.BLUR -> {
+                paint.strokeWidth = stroke.size
+                paint.color = strokeColor
+                paint.maskFilter = BlurMaskFilter(stroke.blurRadius.coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
+                canvas.drawPath(path, paint)
+                paint.maskFilter = null
+            }
+            BrushMode.NEON -> {
+                val glowR = max(stroke.blurRadius, stroke.size * 0.85f).coerceAtLeast(4f)
+                // Outer bright colored neon halo
+                paint.strokeWidth = stroke.size * 1.55f
+                paint.color = strokeColor
+                paint.maskFilter = BlurMaskFilter(glowR, BlurMaskFilter.Blur.NORMAL)
+                canvas.drawPath(path, paint)
+                // Mid glow
+                paint.strokeWidth = stroke.size * 0.95f
+                paint.maskFilter = BlurMaskFilter((glowR * 0.4f).coerceAtLeast(2f), BlurMaskFilter.Blur.SOLID)
+                canvas.drawPath(path, paint)
+                // Inner bright core
+                paint.maskFilter = null
+                paint.strokeWidth = (stroke.size * 0.42f).coerceAtLeast(2f)
+                paint.color = applyAlpha(Color.WHITE, stroke.alpha)
+                canvas.drawPath(path, paint)
+            }
         }
-        val last = stroke.points.last()
-        path.lineTo(last.first, last.second)
-        canvas.drawPath(path, paint)
-        paint.xfermode = null
     }
 
     private fun drawSelectionOverlay(canvas: Canvas, layer: PainterLayer) {
@@ -494,14 +791,33 @@ class PainterCanvasView @JvmOverloads constructor(
         canvas.rotate(layer.rotation)
         canvas.scale(layer.scale, layer.scale)
 
-        selectionBorderPaint.strokeWidth = 3f / (viewScale * layer.scale).coerceAtLeast(0.2f)
+        val invScale = 1f / (viewScale * layer.scale).coerceAtLeast(0.2f)
+        selectionBorderPaint.strokeWidth = 3f * invScale
         selectionBorderPaint.color = if (layer.isLocked) Color.parseColor("#EF4444") else Color.parseColor("#10B981")
         canvas.drawRect(bounds, selectionBorderPaint)
 
+        // Bezier interactive control points
+        if (layer is BezierLayer && isBezierEditMode && !layer.isLocked) {
+            bezierGuidePaint.strokeWidth = 2.5f * invScale
+            for (i in 0 until layer.points.size - 1) {
+                val a = layer.points[i]
+                val b = layer.points[i + 1]
+                canvas.drawLine(a.x, a.y, b.x, b.y, bezierGuidePaint)
+            }
+            val nodeR = 16f * invScale
+            handleStrokePaint.strokeWidth = 3f * invScale
+            layer.points.forEachIndexed { idx, pt ->
+                handleFillPaint.color = if (idx == activeBezierNodeIndex) Color.parseColor("#38BDF8") else Color.parseColor("#F59E0B")
+                canvas.drawCircle(pt.x, pt.y, nodeR, handleFillPaint)
+                canvas.drawCircle(pt.x, pt.y, nodeR, handleStrokePaint)
+            }
+            handleFillPaint.color = Color.parseColor("#F59E0B")
+        }
+
         if (!layer.isLocked) {
-            val handleRadius = 18f / (viewScale * layer.scale).coerceAtLeast(0.25f)
+            val handleRadius = 18f * invScale
             canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, handleFillPaint)
-            handleStrokePaint.strokeWidth = 3f / (viewScale * layer.scale).coerceAtLeast(0.25f)
+            handleStrokePaint.strokeWidth = 3f * invScale
             canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, handleStrokePaint)
         }
         canvas.restore()
@@ -514,6 +830,7 @@ class PainterCanvasView @JvmOverloads constructor(
                 commitActiveStroke()
             }
             currentAction = TouchAction.NONE
+            activeBezierNodeIndex = -1
             return true
         }
 
@@ -529,8 +846,27 @@ class PainterCanvasView @JvmOverloads constructor(
                     return true
                 }
 
-                // 1. Check scale/rotate handle on selected unlocked layer
+                // 0. Check Bezier interactive node drag or tap-to-add
                 val sel = getSelectedLayer()
+                if (sel is BezierLayer && isBezierEditMode && !sel.isLocked && sel.isVisible) {
+                    val (lx, ly) = canvasToLayerLocal(sel, cx, cy)
+                    val hitR = 46f / (viewScale * sel.scale).coerceAtLeast(0.2f)
+                    val hitIdx = sel.points.indexOfFirst { hypot(lx - it.x, ly - it.y) <= hitR }
+                    if (hitIdx >= 0) {
+                        activeBezierNodeIndex = hitIdx
+                        currentAction = TouchAction.DRAG_BEZIER_NODE
+                        invalidate()
+                        return true
+                    }
+                    if (isBezierAddPointMode) {
+                        sel.points.add(BezierNode(lx, ly))
+                        onProjectModified?.invoke(true)
+                        invalidate()
+                        return true
+                    }
+                }
+
+                // 1. Check scale/rotate handle on selected unlocked layer
                 if (sel != null && !sel.isLocked && sel.isVisible && sel !is DrawLayer && isHitOnHandle(sel, cx, cy)) {
                     currentAction = TouchAction.TRANSFORM_HANDLE
                     initialLayerScale = sel.scale
@@ -576,6 +912,15 @@ class PainterCanvasView @JvmOverloads constructor(
                         activeStroke?.points?.add(cx to cy)
                         invalidate()
                     }
+                    TouchAction.DRAG_BEZIER_NODE -> {
+                        val bez = getSelectedLayer() as? BezierLayer
+                        if (bez != null && activeBezierNodeIndex in bez.points.indices) {
+                            val (lx, ly) = canvasToLayerLocal(bez, cx, cy)
+                            bez.points[activeBezierNodeIndex].x = lx
+                            bez.points[activeBezierNodeIndex].y = ly
+                            invalidate()
+                        }
+                    }
                     TouchAction.PAN_CANVAS -> {
                         viewOffsetX += (event.x - lastTouchX)
                         viewOffsetY += (event.y - lastTouchY)
@@ -609,10 +954,14 @@ class PainterCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 when (currentAction) {
                     TouchAction.DRAW_STROKE -> commitActiveStroke()
-                    TouchAction.DRAG_LAYER, TouchAction.TRANSFORM_HANDLE -> onProjectModified?.invoke(true)
+                    TouchAction.DRAG_LAYER, TouchAction.TRANSFORM_HANDLE, TouchAction.DRAG_BEZIER_NODE -> {
+                        onProjectModified?.invoke(true)
+                    }
                     else -> Unit
                 }
                 currentAction = TouchAction.NONE
+                activeBezierNodeIndex = -1
+                invalidate()
                 return true
             }
         }
@@ -636,7 +985,10 @@ class PainterCanvasView @JvmOverloads constructor(
             points = mutableListOf(cx to cy),
             color = brushColor,
             size = brushSize,
-            isEraser = isEraser
+            isEraser = isEraser,
+            brushMode = brushMode,
+            blurRadius = brushBlurRadius,
+            alpha = brushAlpha
         )
         currentAction = TouchAction.DRAW_STROKE
         invalidate()
@@ -736,12 +1088,10 @@ class PainterCanvasView @JvmOverloads constructor(
     private fun buildColorMatrix(f: CanvasFilterConfig): ColorMatrix {
         val cm = ColorMatrix()
 
-        // Saturation & Grayscale
         val sat = if (f.grayscale) 0f else f.saturation
         val satMatrix = ColorMatrix().apply { setSaturation(sat) }
         cm.postConcat(satMatrix)
 
-        // Sepia
         if (f.sepia > 0.01f) {
             val s = f.sepia.coerceIn(0f, 1f)
             val inv = 1f - s
@@ -756,7 +1106,6 @@ class PainterCanvasView @JvmOverloads constructor(
             cm.postConcat(sepia)
         }
 
-        // Contrast & Brightness
         val c = f.contrast
         val t = (1f - c) * 128f + (f.brightness * 128f)
         val cb = ColorMatrix(

@@ -9,8 +9,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.yasin.mylab.editor.model.ArrowHeadStyle
+import com.yasin.mylab.editor.model.ArrowLayer
 import com.yasin.mylab.editor.model.BackgroundConfig
 import com.yasin.mylab.editor.model.BackgroundMode
+import com.yasin.mylab.editor.model.BezierLayer
+import com.yasin.mylab.editor.model.BezierNode
+import com.yasin.mylab.editor.model.BrushMode
 import com.yasin.mylab.editor.model.CanvasFilterConfig
 import com.yasin.mylab.editor.model.DrawLayer
 import com.yasin.mylab.editor.model.DrawStroke
@@ -20,6 +25,8 @@ import com.yasin.mylab.editor.model.PainterProject
 import com.yasin.mylab.editor.model.ShapeLayer
 import com.yasin.mylab.editor.model.ShapeType
 import com.yasin.mylab.editor.model.StickerLayer
+import com.yasin.mylab.editor.model.StrokeStyle
+import com.yasin.mylab.editor.model.TableLayer
 import com.yasin.mylab.editor.model.TextLayer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,7 +35,7 @@ import java.io.FileOutputStream
 
 object ProjectStorage {
 
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun projectToJson(project: PainterProject): String {
         val root = JSONObject().apply {
@@ -196,6 +203,8 @@ object ProjectStorage {
             put("builtInFontKey", layer.builtInFontKey)
             put("bold", layer.isBold)
             put("italic", layer.isItalic)
+            put("underline", layer.isUnderline)
+            put("strikethrough", layer.isStrikethrough)
             put("align", layer.align.name)
             put("strokeWidth", layer.strokeWidth.toDouble())
             put("strokeColor", layer.strokeColor)
@@ -218,6 +227,10 @@ object ProjectStorage {
             put("baseWidth", layer.baseWidth.toDouble())
             put("baseHeight", layer.baseHeight.toDouble())
             put("cornerRadius", layer.cornerRadius.toDouble())
+            put("borderWidth", layer.borderWidth.toDouble())
+            put("borderColor", layer.borderColor)
+            put("flipH", layer.flipH)
+            put("flipV", layer.flipV)
         }
         is StickerLayer -> baseLayerJson(layer, "sticker").apply {
             put("symbol", layer.symbol)
@@ -228,10 +241,12 @@ object ProjectStorage {
             put("shapeType", layer.shapeType.name)
             put("width", layer.width.toDouble())
             put("height", layer.height.toDouble())
+            put("fillEnabled", layer.fillEnabled)
             put("fillColor", layer.fillColor)
             layer.gradientColors?.let { put("gradientColors", intArrayToJson(it)) }
             put("strokeWidth", layer.strokeWidth.toDouble())
             put("strokeColor", layer.strokeColor)
+            put("strokeStyle", layer.strokeStyle.name)
             put("cornerRadius", layer.cornerRadius.toDouble())
         }
         is DrawLayer -> baseLayerJson(layer, "draw").apply {
@@ -241,6 +256,9 @@ object ProjectStorage {
                     put("color", s.color)
                     put("size", s.size.toDouble())
                     put("eraser", s.isEraser)
+                    put("brushMode", s.brushMode.name)
+                    put("blurRadius", s.blurRadius.toDouble())
+                    put("alpha", s.alpha)
                     val pts = JSONArray()
                     s.points.forEach { (px, py) ->
                         pts.put(JSONArray().put(px.toDouble()).put(py.toDouble()))
@@ -250,6 +268,55 @@ object ProjectStorage {
                 arr.put(so)
             }
             put("strokes", arr)
+        }
+        is TableLayer -> baseLayerJson(layer, "table").apply {
+            put("rows", layer.rows)
+            put("cols", layer.cols)
+            put("width", layer.width.toDouble())
+            put("height", layer.height.toDouble())
+            put("headerRow", layer.headerRow)
+            put("headerBgColor", layer.headerBgColor)
+            put("cellBgColor", layer.cellBgColor)
+            put("altRowBgColor", layer.altRowBgColor)
+            put("borderColor", layer.borderColor)
+            put("borderWidth", layer.borderWidth.toDouble())
+            put("textColor", layer.textColor)
+            put("headerTextColor", layer.headerTextColor)
+            put("textSize", layer.textSize.toDouble())
+            val rowsArr = JSONArray()
+            layer.cells.forEach { row ->
+                val colArr = JSONArray()
+                row.forEach { colArr.put(it) }
+                rowsArr.put(colArr)
+            }
+            put("cells", rowsArr)
+        }
+        is BezierLayer -> baseLayerJson(layer, "bezier").apply {
+            put("isSmooth", layer.isSmooth)
+            put("isClosed", layer.isClosed)
+            put("tension", layer.tension.toDouble())
+            put("strokeColor", layer.strokeColor)
+            put("strokeWidth", layer.strokeWidth.toDouble())
+            put("strokeStyle", layer.strokeStyle.name)
+            put("fillEnabled", layer.fillEnabled)
+            put("fillColor", layer.fillColor)
+            val pts = JSONArray()
+            layer.points.forEach { n ->
+                pts.put(JSONArray().put(n.x.toDouble()).put(n.y.toDouble()))
+            }
+            put("points", pts)
+        }
+        is ArrowLayer -> baseLayerJson(layer, "arrow").apply {
+            put("length", layer.length.toDouble())
+            put("lineWidth", layer.lineWidth.toDouble())
+            put("headSize", layer.headSize.toDouble())
+            put("curveAmount", layer.curveAmount.toDouble())
+            put("startHead", layer.startHead.name)
+            put("endHead", layer.endHead.name)
+            put("strokeStyle", layer.strokeStyle.name)
+            put("color", layer.color)
+            put("outlineWidth", layer.outlineWidth.toDouble())
+            put("outlineColor", layer.outlineColor)
         }
         else -> baseLayerJson(layer, "unknown")
     }
@@ -278,6 +345,8 @@ object ProjectStorage {
                 builtInFontKey = o.optString("builtInFontKey", "sans"),
                 isBold = o.optBoolean("bold", true),
                 isItalic = o.optBoolean("italic", false),
+                isUnderline = o.optBoolean("underline", false),
+                isStrikethrough = o.optBoolean("strikethrough", false),
                 align = runCatching { Paint.Align.valueOf(o.optString("align", "CENTER")) }
                     .getOrDefault(Paint.Align.CENTER),
                 strokeWidth = o.optDouble("strokeWidth", 0.0).toFloat(),
@@ -302,7 +371,11 @@ object ProjectStorage {
                 imagePath = o.optString("imagePath"),
                 baseWidth = o.optDouble("baseWidth", 560.0).toFloat(),
                 baseHeight = o.optDouble("baseHeight", 560.0).toFloat(),
-                cornerRadius = o.optDouble("cornerRadius", 0.0).toFloat()
+                cornerRadius = o.optDouble("cornerRadius", 0.0).toFloat(),
+                borderWidth = o.optDouble("borderWidth", 0.0).toFloat(),
+                borderColor = o.optInt("borderColor", Color.WHITE),
+                flipH = o.optBoolean("flipH", false),
+                flipV = o.optBoolean("flipV", false)
             )
             "sticker" -> StickerLayer(
                 id = id, name = name, x = x, y = y, scale = scale, rotation = rotation,
@@ -318,10 +391,13 @@ object ProjectStorage {
                     .getOrDefault(ShapeType.ROUNDED_RECT),
                 width = o.optDouble("width", 520.0).toFloat(),
                 height = o.optDouble("height", 280.0).toFloat(),
+                fillEnabled = o.optBoolean("fillEnabled", true),
                 fillColor = o.optInt("fillColor", Color.parseColor("#10B981")),
                 gradientColors = jsonToIntArray(o.optJSONArray("gradientColors")),
                 strokeWidth = o.optDouble("strokeWidth", 0.0).toFloat(),
                 strokeColor = o.optInt("strokeColor", Color.parseColor("#F59E0B")),
+                strokeStyle = runCatching { StrokeStyle.valueOf(o.optString("strokeStyle", "SOLID")) }
+                    .getOrDefault(StrokeStyle.SOLID),
                 cornerRadius = o.optDouble("cornerRadius", 36.0).toFloat()
             )
             "draw" -> {
@@ -343,12 +419,93 @@ object ProjectStorage {
                             points = pts,
                             color = so.optInt("color", Color.parseColor("#10B981")),
                             size = so.optDouble("size", 18.0).toFloat(),
-                            isEraser = so.optBoolean("eraser", false)
+                            isEraser = so.optBoolean("eraser", false),
+                            brushMode = runCatching { BrushMode.valueOf(so.optString("brushMode", "NORMAL")) }
+                                .getOrDefault(BrushMode.NORMAL),
+                            blurRadius = so.optDouble("blurRadius", 14.0).toFloat(),
+                            alpha = so.optInt("alpha", 255)
                         )
                     )
                 }
                 layer
             }
+            "table" -> {
+                val rows = o.optInt("rows", 3).coerceIn(1, 10)
+                val cols = o.optInt("cols", 3).coerceIn(1, 8)
+                val cells = mutableListOf<MutableList<String>>()
+                val rowsArr = o.optJSONArray("cells")
+                if (rowsArr != null) {
+                    for (r in 0 until rowsArr.length()) {
+                        val colArr = rowsArr.optJSONArray(r) ?: continue
+                        val rowList = mutableListOf<String>()
+                        for (c in 0 until colArr.length()) {
+                            rowList.add(colArr.optString(c, ""))
+                        }
+                        cells.add(rowList)
+                    }
+                }
+                TableLayer(
+                    id = id, name = name, x = x, y = y, scale = scale, rotation = rotation,
+                    opacity = opacity, isVisible = visible, isLocked = locked,
+                    rows = rows, cols = cols,
+                    width = o.optDouble("width", 720.0).toFloat(),
+                    height = o.optDouble("height", 360.0).toFloat(),
+                    cells = if (cells.isEmpty()) TableLayer.defaultCells(rows, cols) else cells,
+                    headerRow = o.optBoolean("headerRow", true),
+                    headerBgColor = o.optInt("headerBgColor", Color.parseColor("#065F46")),
+                    cellBgColor = o.optInt("cellBgColor", Color.parseColor("#14221D")),
+                    altRowBgColor = o.optInt("altRowBgColor", Color.parseColor("#1B2D26")),
+                    borderColor = o.optInt("borderColor", Color.parseColor("#10B981")),
+                    borderWidth = o.optDouble("borderWidth", 3.0).toFloat(),
+                    textColor = o.optInt("textColor", Color.WHITE),
+                    headerTextColor = o.optInt("headerTextColor", Color.parseColor("#FDE68A")),
+                    textSize = o.optDouble("textSize", 30.0).toFloat()
+                ).apply { ensureGridSize() }
+            }
+            "bezier" -> {
+                val pts = mutableListOf<BezierNode>()
+                val arr = o.optJSONArray("points")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val pair = arr.optJSONArray(i) ?: continue
+                        pts.add(BezierNode(pair.optDouble(0).toFloat(), pair.optDouble(1).toFloat()))
+                    }
+                }
+                BezierLayer(
+                    id = id, name = name, x = x, y = y, scale = scale, rotation = rotation,
+                    opacity = opacity, isVisible = visible, isLocked = locked,
+                    points = if (pts.size >= 2) pts else mutableListOf(
+                        BezierNode(-260f, 60f), BezierNode(-90f, -130f),
+                        BezierNode(90f, 130f), BezierNode(260f, -60f)
+                    ),
+                    isSmooth = o.optBoolean("isSmooth", true),
+                    isClosed = o.optBoolean("isClosed", false),
+                    tension = o.optDouble("tension", 0.35).toFloat(),
+                    strokeColor = o.optInt("strokeColor", Color.parseColor("#F59E0B")),
+                    strokeWidth = o.optDouble("strokeWidth", 12.0).toFloat(),
+                    strokeStyle = runCatching { StrokeStyle.valueOf(o.optString("strokeStyle", "SOLID")) }
+                        .getOrDefault(StrokeStyle.SOLID),
+                    fillEnabled = o.optBoolean("fillEnabled", false),
+                    fillColor = o.optInt("fillColor", Color.argb(140, 16, 185, 129))
+                )
+            }
+            "arrow" -> ArrowLayer(
+                id = id, name = name, x = x, y = y, scale = scale, rotation = rotation,
+                opacity = opacity, isVisible = visible, isLocked = locked,
+                length = o.optDouble("length", 440.0).toFloat(),
+                lineWidth = o.optDouble("lineWidth", 14.0).toFloat(),
+                headSize = o.optDouble("headSize", 52.0).toFloat(),
+                curveAmount = o.optDouble("curveAmount", 0.0).toFloat(),
+                startHead = runCatching { ArrowHeadStyle.valueOf(o.optString("startHead", "NONE")) }
+                    .getOrDefault(ArrowHeadStyle.NONE),
+                endHead = runCatching { ArrowHeadStyle.valueOf(o.optString("endHead", "TRIANGLE")) }
+                    .getOrDefault(ArrowHeadStyle.TRIANGLE),
+                strokeStyle = runCatching { StrokeStyle.valueOf(o.optString("strokeStyle", "SOLID")) }
+                    .getOrDefault(StrokeStyle.SOLID),
+                color = o.optInt("color", Color.parseColor("#F59E0B")),
+                outlineWidth = o.optDouble("outlineWidth", 0.0).toFloat(),
+                outlineColor = o.optInt("outlineColor", Color.BLACK)
+            )
             else -> null
         }
     }

@@ -33,6 +33,8 @@ data class TextLayer(
     var builtInFontKey: String = "sans",
     var isBold: Boolean = true,
     var isItalic: Boolean = false,
+    var isUnderline: Boolean = false,
+    var isStrikethrough: Boolean = false,
     var align: Paint.Align = Paint.Align.CENTER,
     var strokeWidth: Float = 0f,
     var strokeColor: Int = Color.BLACK,
@@ -55,12 +57,39 @@ data class TextLayer(
         gradientColors = gradientColors?.clone()
     )
 
+    fun resetFormatting() {
+        color = Color.WHITE
+        gradientColors = null
+        gradientAngle = 45f
+        fontPath = null
+        builtInFontKey = "sans"
+        isBold = false
+        isItalic = false
+        isUnderline = false
+        isStrikethrough = false
+        align = Paint.Align.CENTER
+        strokeWidth = 0f
+        strokeColor = Color.BLACK
+        shadowRadius = 0f
+        shadowDx = 4f
+        shadowDy = 4f
+        shadowColor = Color.argb(180, 0, 0, 0)
+        curveStrength = 0f
+        letterSpacing = 0f
+        lineSpacingMultiplier = 1.15f
+        bgEnabled = false
+        presetId = null
+        opacity = 255
+    }
+
     private fun buildPaint(typeface: Typeface): Paint {
         return Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             this.textSize = this@TextLayer.textSize
             this.typeface = typeface
             this.letterSpacing = this@TextLayer.letterSpacing
             this.textAlign = this@TextLayer.align
+            this.isUnderlineText = this@TextLayer.isUnderline
+            this.isStrikeThruText = this@TextLayer.isStrikethrough
         }
     }
 
@@ -140,7 +169,6 @@ data class TextLayer(
             Paint.Align.RIGHT -> maxW / 2f
         }
 
-        // Pass A: Stroke (+ shadow if stroke active)
         if (strokeWidth > 0f) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = strokeWidth
@@ -156,7 +184,6 @@ data class TextLayer(
             paint.clearShadowLayer()
         }
 
-        // Pass B: Fill (+ shadow if no stroke)
         paint.style = Paint.Style.FILL
         paint.strokeWidth = 0f
         if (strokeWidth <= 0f) applyShadow(paint) else paint.clearShadowLayer()
@@ -288,6 +315,8 @@ data class TextLayer(
             builtInFontKey == other.builtInFontKey &&
             isBold == other.isBold &&
             isItalic == other.isItalic &&
+            isUnderline == other.isUnderline &&
+            isStrikethrough == other.isStrikethrough &&
             align == other.align &&
             strokeWidth == other.strokeWidth &&
             strokeColor == other.strokeColor &&
