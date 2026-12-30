@@ -15,6 +15,7 @@ import com.yasin.mylab.editor.model.BackgroundConfig
 import com.yasin.mylab.editor.model.BackgroundMode
 import com.yasin.mylab.editor.model.BezierLayer
 import com.yasin.mylab.editor.model.BezierNode
+import com.yasin.mylab.editor.model.BgBlurMode
 import com.yasin.mylab.editor.model.BrushMode
 import com.yasin.mylab.editor.model.CanvasFilterConfig
 import com.yasin.mylab.editor.model.DrawLayer
@@ -35,13 +36,30 @@ import java.io.FileOutputStream
 
 object ProjectStorage {
 
-    private const val VERSION = 2
+    private const val VERSION = 3
+    private const val AUTOSAVE_FILE = "autosave_project.json"
+
+    fun saveAutosave(context: Context, project: PainterProject): Boolean = runCatching {
+        val file = File(context.filesDir, AUTOSAVE_FILE)
+        file.writeText(projectToJson(project), Charsets.UTF_8)
+        true
+    }.getOrDefault(false)
+
+    fun loadAutosave(context: Context): Pair<Long, PainterProject>? = runCatching {
+        val file = File(context.filesDir, AUTOSAVE_FILE)
+        if (!file.exists()) return null
+        val proj = projectFromJson(file.readText(Charsets.UTF_8)) ?: return null
+        file.lastModified() to proj
+    }.getOrNull()
+
+    fun hasAutosave(context: Context): Boolean = File(context.filesDir, AUTOSAVE_FILE).exists()
 
     fun projectToJson(project: PainterProject): String {
         val root = JSONObject().apply {
             put("version", VERSION)
             project.projectId?.let { put("projectId", it) }
             put("projectName", project.projectName)
+            put("notes", project.notes)
             put("width", project.width)
             put("height", project.height)
             put("background", backgroundToJson(project.background))
@@ -58,6 +76,7 @@ object ProjectStorage {
         val project = PainterProject(
             projectId = if (root.has("projectId")) root.optString("projectId") else null,
             projectName = root.optString("projectName", "Untitled Project"),
+            notes = root.optString("notes", ""),
             width = root.optInt("width", 1080),
             height = root.optInt("height", 1080),
             background = backgroundFromJson(root.optJSONObject("background") ?: JSONObject()),
@@ -145,19 +164,33 @@ object ProjectStorage {
         put("solidColor", bg.solidColor)
         put("gradientColors", intArrayToJson(bg.gradientColors))
         put("gradientAngle", bg.gradientAngle.toDouble())
+        put("isRadialGradient", bg.isRadialGradient)
         bg.imagePath?.let { put("imagePath", it) }
+        put("blurMode", bg.blurMode.name)
+        put("blurStrength", bg.blurStrength.toDouble())
+        put("bgRotation", bg.bgRotation.toDouble())
+        put("bgFlipH", bg.bgFlipH)
+        put("bgFlipV", bg.bgFlipV)
     }
 
     private fun backgroundFromJson(o: JSONObject): BackgroundConfig {
         val mode = runCatching { BackgroundMode.valueOf(o.optString("mode", "SOLID")) }
             .getOrDefault(BackgroundMode.SOLID)
+        val blurMode = runCatching { BgBlurMode.valueOf(o.optString("blurMode", "NONE")) }
+            .getOrDefault(BgBlurMode.NONE)
         return BackgroundConfig(
             mode = mode,
             solidColor = o.optInt("solidColor", Color.parseColor("#0F1F1A")),
             gradientColors = jsonToIntArray(o.optJSONArray("gradientColors"))
                 ?: intArrayOf(Color.parseColor("#0F2922"), Color.parseColor("#0A1210")),
             gradientAngle = o.optDouble("gradientAngle", 135.0).toFloat(),
-            imagePath = if (o.has("imagePath")) o.optString("imagePath") else null
+            isRadialGradient = o.optBoolean("isRadialGradient", false),
+            imagePath = if (o.has("imagePath")) o.optString("imagePath") else null,
+            blurMode = blurMode,
+            blurStrength = o.optDouble("blurStrength", 0.0).toFloat(),
+            bgRotation = o.optDouble("bgRotation", 0.0).toFloat(),
+            bgFlipH = o.optBoolean("bgFlipH", false),
+            bgFlipV = o.optBoolean("bgFlipV", false)
         )
     }
 
@@ -165,18 +198,36 @@ object ProjectStorage {
         put("brightness", f.brightness.toDouble())
         put("contrast", f.contrast.toDouble())
         put("saturation", f.saturation.toDouble())
+        put("warmth", f.warmth.toDouble())
         put("sepia", f.sepia.toDouble())
         put("grayscale", f.grayscale)
         put("vignette", f.vignette.toDouble())
+        put("vignetteColor", f.vignetteColor)
+        put("noiseAmount", f.noiseAmount.toDouble())
+        put("noiseMonochrome", f.noiseMonochrome)
+        put("stripesOpacity", f.stripesOpacity.toDouble())
+        put("stripesSpacing", f.stripesSpacing.toDouble())
+        put("stripesWidth", f.stripesWidth.toDouble())
+        put("stripesAngle", f.stripesAngle.toDouble())
+        put("stripesColor", f.stripesColor)
     }
 
     private fun filtersFromJson(o: JSONObject) = CanvasFilterConfig(
         brightness = o.optDouble("brightness", 0.0).toFloat(),
         contrast = o.optDouble("contrast", 1.0).toFloat(),
         saturation = o.optDouble("saturation", 1.0).toFloat(),
+        warmth = o.optDouble("warmth", 0.0).toFloat(),
         sepia = o.optDouble("sepia", 0.0).toFloat(),
         grayscale = o.optBoolean("grayscale", false),
-        vignette = o.optDouble("vignette", 0.0).toFloat()
+        vignette = o.optDouble("vignette", 0.0).toFloat(),
+        vignetteColor = o.optInt("vignetteColor", Color.BLACK),
+        noiseAmount = o.optDouble("noiseAmount", 0.0).toFloat(),
+        noiseMonochrome = o.optBoolean("noiseMonochrome", true),
+        stripesOpacity = o.optDouble("stripesOpacity", 0.0).toFloat(),
+        stripesSpacing = o.optDouble("stripesSpacing", 36.0).toFloat(),
+        stripesWidth = o.optDouble("stripesWidth", 10.0).toFloat(),
+        stripesAngle = o.optDouble("stripesAngle", 45.0).toFloat(),
+        stripesColor = o.optInt("stripesColor", Color.WHITE)
     )
 
     private fun baseLayerJson(layer: PainterLayer, type: String) = JSONObject().apply {

@@ -3,6 +3,7 @@ package com.yasin.mylab.editor.canvas
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -28,6 +29,7 @@ import com.yasin.mylab.editor.model.ArrowLayer
 import com.yasin.mylab.editor.model.BackgroundMode
 import com.yasin.mylab.editor.model.BezierLayer
 import com.yasin.mylab.editor.model.BezierNode
+import com.yasin.mylab.editor.model.BgBlurMode
 import com.yasin.mylab.editor.model.BrushMode
 import com.yasin.mylab.editor.model.CanvasFilterConfig
 import com.yasin.mylab.editor.model.DrawLayer
@@ -42,6 +44,7 @@ import com.yasin.mylab.editor.model.TableLayer
 import com.yasin.mylab.editor.model.TextLayer
 import java.io.File
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -60,6 +63,7 @@ class PainterCanvasView @JvmOverloads constructor(
             field = value
             bitmapCache.clear()
             drawLayerBitmapCache.clear()
+            bgFxCache = null
             invalidate()
         }
 
@@ -67,6 +71,26 @@ class PainterCanvasView @JvmOverloads constructor(
         set(value) {
             field = value
             onSelectionChanged?.invoke(getSelectedLayer())
+            invalidate()
+        }
+
+    // Theme backdrop
+    var canvasBackdropColor: Int = Color.parseColor("#0B110F")
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    // Smart Guides & Grid
+    var smartGuidesEnabled: Boolean = true
+    var showGrid: Boolean = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var gridDivisions: Int = 3
+        set(value) {
+            field = value.coerceIn(2, 12)
             invalidate()
         }
 
@@ -98,6 +122,13 @@ class PainterCanvasView @JvmOverloads constructor(
     private val typefaceCache = HashMap<String, Typeface>()
     private val bitmapCache = HashMap<String, Bitmap>()
     private val drawLayerBitmapCache = HashMap<String, Pair<Int, Bitmap>>()
+    private var bgFxCache: Pair<String, Bitmap>? = null
+    private var noiseMonoTile: Bitmap? = null
+    private var noiseColorTile: Bitmap? = null
+
+    // Active smart snap lines (in canvas coords; null when not snapped)
+    private var activeSnapX: Float? = null
+    private var activeSnapY: Float? = null
 
     // Reusable paints
     private val checkerLight = Paint().apply { color = Color.parseColor("#2A302D") }
@@ -106,6 +137,17 @@ class PainterCanvasView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 2f
         color = Color.parseColor("#374151")
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f
+        color = Color.argb(105, 255, 255, 255)
+        pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
+    }
+    private val snapGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        color = Color.parseColor("#EC4899")
     }
     private val selectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -163,9 +205,14 @@ class PainterCanvasView @JvmOverloads constructor(
     fun getSelectedLayer(): PainterLayer? =
         project.layers.firstOrNull { it.id == selectedLayerId }
 
+    fun invalidateBackgroundCache() {
+        bgFxCache = null
+        invalidate()
+    }
+
     fun resetViewport() {
         if (width <= 0 || height <= 0) return
-        val pad = 48f
+        val pad = 40f
         val availW = max(width - pad * 2f, 100f)
         val availH = max(height - pad * 2f, 100f)
         val fitScale = min(availW / project.width, availH / project.height)
@@ -185,7 +232,7 @@ class PainterCanvasView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Color.parseColor("#0D1210"))
+        canvas.drawColor(canvasBackdropColor)
 
         canvas.save()
         canvas.translate(viewOffsetX, viewOffsetY)
@@ -198,9 +245,18 @@ class PainterCanvasView @JvmOverloads constructor(
         drawBackground(canvas, transparentOverride = false)
         drawAllLayersWithFilters(canvas)
 
+        // Optional Grid Overlay (editor-only, never exported)
+        if (showGrid) {
+            drawGridOverlay(canvas)
+        }
+
+        // Active Smart Snap Guide Lines (editor-only)
+        drawSmartGuideLines(canvas)
+
         canvas.restore()
 
         // Border around logical canvas
+        canvasBorderPaint.strokeWidth = 2f / viewScale.coerceAtLeast(0.25f)
         canvas.drawRect(0f, 0f, project.width.toFloat(), project.height.toFloat(), canvasBorderPaint)
 
         // Selection handles (never exported)
@@ -215,14 +271,40 @@ class PainterCanvasView @JvmOverloads constructor(
         canvas.restore()
     }
 
+    private fun drawGridOverlay(canvas: Canvas) {
+        val w = project.width.toFloat()
+        val h = project.height.toFloat()
+        val inv = 1f / viewScale.coerceAtLeast(0.25f)
+        gridPaint.strokeWidth = 1.4f * inv
+        val stepX = w / gridDivisions
+        val stepY = h / gridDivisions
+        for (i in 1 until gridDivisions) {
+            canvas.drawLine(stepX * i, 0f, stepX * i, h, gridPaint)
+            canvas.drawLine(0f, stepY * i, w, stepY * i, gridPaint)
+        }
+    }
+
+    private fun drawSmartGuideLines(canvas: Canvas) {
+        val inv = 1f / viewScale.coerceAtLeast(0.25f)
+        snapGuidePaint.strokeWidth = 2.4f * inv
+        activeSnapX?.let { sx ->
+            canvas.drawLine(sx, 0f, sx, project.height.toFloat(), snapGuidePaint)
+        }
+        activeSnapY?.let { sy ->
+            canvas.drawLine(0f, sy, project.width.toFloat(), sy, snapGuidePaint)
+        }
+    }
+
     private fun drawAllLayersWithFilters(canvas: Canvas) {
+        val w = project.width.toFloat()
+        val h = project.height.toFloat()
         val filter = project.filters
         val hasMatrixFilter = filter.hasColorAdjustments()
         val saveId = if (hasMatrixFilter) {
             val p = Paint().apply {
                 colorFilter = ColorMatrixColorFilter(buildColorMatrix(filter))
             }
-            canvas.saveLayer(0f, 0f, project.width.toFloat(), project.height.toFloat(), p)
+            canvas.saveLayer(0f, 0f, w, h, p)
         } else {
             -1
         }
@@ -236,21 +318,51 @@ class PainterCanvasView @JvmOverloads constructor(
             canvas.restoreToCount(saveId)
         }
 
-        // Vignette overlay
+        // 1. Procedural Stripes Overlay
+        if (filter.stripesOpacity > 0.01f) {
+            BackgroundFxEngine.drawStripesOverlay(
+                canvas = canvas,
+                width = w,
+                height = h,
+                opacity = filter.stripesOpacity,
+                spacing = filter.stripesSpacing,
+                stripeWidth = filter.stripesWidth,
+                angleDeg = filter.stripesAngle,
+                color = filter.stripesColor
+            )
+        }
+
+        // 2. Procedural Film Grain Noise Overlay
+        if (filter.noiseAmount > 0.01f) {
+            val tile = if (filter.noiseMonochrome) {
+                noiseMonoTile ?: BackgroundFxEngine.createNoiseTile(true).also { noiseMonoTile = it }
+            } else {
+                noiseColorTile ?: BackgroundFxEngine.createNoiseTile(false).also { noiseColorTile = it }
+            }
+            val nPaint = Paint().apply {
+                shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                alpha = (filter.noiseAmount.coerceIn(0f, 1f) * 185f).toInt()
+            }
+            canvas.drawRect(0f, 0f, w, h, nPaint)
+        }
+
+        // 3. Tinted Vignette Overlay
         if (filter.vignette > 0.01f) {
-            val cx = project.width / 2f
-            val cy = project.height / 2f
+            val cx = w / 2f
+            val cy = h / 2f
             val radius = max(cx, cy) * 1.25f
-            val alpha = (filter.vignette.coerceIn(0f, 1f) * 210).toInt()
+            val alpha = (filter.vignette.coerceIn(0f, 1f) * 225).toInt()
+            val vc = filter.vignetteColor
+            val edgeColor = Color.argb(alpha, Color.red(vc), Color.green(vc), Color.blue(vc))
             val vPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
                     cx, cy, radius,
-                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(alpha, 0, 0, 0)),
-                    floatArrayOf(0f, 0.55f, 1f),
+                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, edgeColor),
+                    floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, project.width.toFloat(), project.height.toFloat(), vPaint)
+            canvas.drawRect(0f, 0f, w, h, vPaint)
         }
     }
 
@@ -280,28 +392,73 @@ class PainterCanvasView @JvmOverloads constructor(
             return
         }
 
+        // If Blur mode is active on any non-transparent background, render via cached FX bitmap
+        if (bg.blurMode != BgBlurMode.NONE && bg.blurStrength > 0.5f) {
+            val sig = "${bg.hashCode()}_${project.width}x${project.height}"
+            val fxBmp = if (bgFxCache?.first == sig) {
+                bgFxCache!!.second
+            } else {
+                val baseW = min(project.width, 480).coerceAtLeast(64)
+                val baseH = (baseW * (h / w)).toInt().coerceIn(64, 480)
+                val baseBmp = Bitmap.createBitmap(baseW, baseH, Bitmap.Config.ARGB_8888)
+                val baseCanvas = Canvas(baseBmp)
+                drawRawBackground(baseCanvas, baseW.toFloat(), baseH.toFloat())
+                val processed = BackgroundFxEngine.applyBlurMode(baseBmp, bg.blurMode, bg.blurStrength)
+                if (processed !== baseBmp) baseBmp.recycle()
+                bgFxCache = sig to processed
+                processed
+            }
+            val filterFlag = if (bg.blurMode == BgBlurMode.PIXELATE) 0 else Paint.FILTER_BITMAP_FLAG
+            canvas.drawBitmap(fxBmp, null, RectF(0f, 0f, w, h), Paint(filterFlag))
+            return
+        }
+
+        drawRawBackground(canvas, w, h)
+    }
+
+    private fun drawRawBackground(canvas: Canvas, w: Float, h: Float) {
+        val bg = project.background
+        canvas.save()
+        if (bg.bgRotation != 0f || bg.bgFlipH || bg.bgFlipV) {
+            canvas.translate(w / 2f, h / 2f)
+            if (bg.bgFlipH || bg.bgFlipV) {
+                canvas.scale(if (bg.bgFlipH) -1f else 1f, if (bg.bgFlipV) -1f else 1f)
+            }
+            if (bg.bgRotation != 0f) {
+                canvas.rotate(bg.bgRotation)
+            }
+            canvas.translate(-w / 2f, -h / 2f)
+        }
+
         when (bg.mode) {
             BackgroundMode.SOLID -> {
                 val p = Paint().apply { color = bg.solidColor }
-                canvas.drawRect(0f, 0f, w, h, p)
+                canvas.drawRect(-w, -h, w * 2f, h * 2f, p)
             }
             BackgroundMode.GRADIENT -> {
                 val colors = if (bg.gradientColors.size >= 2) bg.gradientColors else intArrayOf(bg.solidColor, Color.BLACK)
-                val rad = Math.toRadians(bg.gradientAngle.toDouble())
                 val cx = w / 2f
                 val cy = h / 2f
-                val span = max(w, h) / 2f
-                val dx = (cos(rad) * span).toFloat()
-                val dy = (sin(rad) * span).toFloat()
-                val p = Paint().apply {
-                    shader = LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, null, Shader.TileMode.CLAMP)
+                val span = max(w, h) * 0.65f
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = if (bg.isRadialGradient) {
+                        RadialGradient(cx, cy, span, colors, null, Shader.TileMode.CLAMP)
+                    } else {
+                        val rad = Math.toRadians(bg.gradientAngle.toDouble())
+                        val dx = (cos(rad) * span).toFloat()
+                        val dy = (sin(rad) * span).toFloat()
+                        LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, null, Shader.TileMode.CLAMP)
+                    }
                 }
-                canvas.drawRect(0f, 0f, w, h, p)
+                canvas.drawRect(-w, -h, w * 2f, h * 2f, p)
             }
             BackgroundMode.IMAGE -> {
                 val bmp = bg.imagePath?.let { loadBitmapCached(it) }
                 if (bmp != null) {
-                    val scale = max(w / bmp.width, h / bmp.height)
+                    val rotSwap = (abs(bg.bgRotation % 180f) > 45f)
+                    val targetW = if (rotSwap) h else w
+                    val targetH = if (rotSwap) w else h
+                    val scale = max(targetW / bmp.width, targetH / bmp.height)
                     val dw = bmp.width * scale
                     val dh = bmp.height * scale
                     val dst = RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
@@ -312,6 +469,7 @@ class PainterCanvasView @JvmOverloads constructor(
             }
             BackgroundMode.TRANSPARENT -> Unit
         }
+        canvas.restore()
     }
 
     private fun renderLayer(canvas: Canvas, layer: PainterLayer) {
@@ -569,7 +727,6 @@ class PainterCanvasView @JvmOverloads constructor(
         val endAngle = atan2((endY - ctrlY).toDouble(), (endX - ctrlX).toDouble()).toFloat()
         val startAngle = atan2((startY - ctrlY).toDouble(), (startX - ctrlX).toDouble()).toFloat()
 
-        // Optional outline pass
         if (layer.outlineWidth > 0f) {
             val outPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
@@ -582,10 +739,8 @@ class PainterCanvasView @JvmOverloads constructor(
             canvas.drawPath(shaftPath, outPaint)
         }
 
-        // Main shaft
         drawStyledStroke(canvas, shaftPath, layer.color, layer.lineWidth, layer.strokeStyle, layer.opacity)
 
-        // End head & Start head
         drawArrowHead(canvas, endX, endY, endAngle, layer.endHead, layer.headSize, layer.lineWidth, layer.color, layer.outlineWidth, layer.outlineColor, layer.opacity)
         drawArrowHead(canvas, startX, startY, startAngle, layer.startHead, layer.headSize, layer.lineWidth, layer.color, layer.outlineWidth, layer.outlineColor, layer.opacity)
     }
@@ -764,16 +919,13 @@ class PainterCanvasView @JvmOverloads constructor(
             }
             BrushMode.NEON -> {
                 val glowR = max(stroke.blurRadius, stroke.size * 0.85f).coerceAtLeast(4f)
-                // Outer bright colored neon halo
                 paint.strokeWidth = stroke.size * 1.55f
                 paint.color = strokeColor
                 paint.maskFilter = BlurMaskFilter(glowR, BlurMaskFilter.Blur.NORMAL)
                 canvas.drawPath(path, paint)
-                // Mid glow
                 paint.strokeWidth = stroke.size * 0.95f
                 paint.maskFilter = BlurMaskFilter((glowR * 0.4f).coerceAtLeast(2f), BlurMaskFilter.Blur.SOLID)
                 canvas.drawPath(path, paint)
-                // Inner bright core
                 paint.maskFilter = null
                 paint.strokeWidth = (stroke.size * 0.42f).coerceAtLeast(2f)
                 paint.color = applyAlpha(Color.WHITE, stroke.alpha)
@@ -796,7 +948,6 @@ class PainterCanvasView @JvmOverloads constructor(
         selectionBorderPaint.color = if (layer.isLocked) Color.parseColor("#EF4444") else Color.parseColor("#10B981")
         canvas.drawRect(bounds, selectionBorderPaint)
 
-        // Bezier interactive control points
         if (layer is BezierLayer && isBezierEditMode && !layer.isLocked) {
             bezierGuidePaint.strokeWidth = 2.5f * invScale
             for (i in 0 until layer.points.size - 1) {
@@ -804,7 +955,7 @@ class PainterCanvasView @JvmOverloads constructor(
                 val b = layer.points[i + 1]
                 canvas.drawLine(a.x, a.y, b.x, b.y, bezierGuidePaint)
             }
-            val nodeR = 16f * invScale
+            val nodeR = 19f * invScale
             handleStrokePaint.strokeWidth = 3f * invScale
             layer.points.forEachIndexed { idx, pt ->
                 handleFillPaint.color = if (idx == activeBezierNodeIndex) Color.parseColor("#38BDF8") else Color.parseColor("#F59E0B")
@@ -815,12 +966,62 @@ class PainterCanvasView @JvmOverloads constructor(
         }
 
         if (!layer.isLocked) {
-            val handleRadius = 18f * invScale
+            // Mobile-friendly larger corner transform handle
+            val handleRadius = 22f * invScale
             canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, handleFillPaint)
-            handleStrokePaint.strokeWidth = 3f * invScale
+            handleStrokePaint.strokeWidth = 3.5f * invScale
             canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, handleStrokePaint)
         }
         canvas.restore()
+    }
+
+    private fun applySmartSnapping(layer: PainterLayer) {
+        if (!smartGuidesEnabled) {
+            activeSnapX = null
+            activeSnapY = null
+            return
+        }
+        val threshold = (18f / viewScale.coerceAtLeast(0.25f)).coerceIn(8f, 28f)
+        val targetsX = mutableListOf(
+            project.width / 2f,
+            project.width * 0.1f,
+            project.width * 0.9f
+        )
+        val targetsY = mutableListOf(
+            project.height / 2f,
+            project.height * 0.1f,
+            project.height * 0.9f
+        )
+        for (other in project.layers) {
+            if (other.id != layer.id && other.isVisible && other !is DrawLayer) {
+                targetsX.add(other.x)
+                targetsY.add(other.y)
+            }
+        }
+
+        var snappedX: Float? = null
+        var bestDx = threshold
+        for (tx in targetsX) {
+            val d = abs(layer.x - tx)
+            if (d < bestDx) {
+                bestDx = d
+                snappedX = tx
+            }
+        }
+        if (snappedX != null) layer.x = snappedX
+        activeSnapX = snappedX
+
+        var snappedY: Float? = null
+        var bestDy = threshold
+        for (ty in targetsY) {
+            val d = abs(layer.y - ty)
+            if (d < bestDy) {
+                bestDy = d
+                snappedY = ty
+            }
+        }
+        if (snappedY != null) layer.y = snappedY
+        activeSnapY = snappedY
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -831,6 +1032,8 @@ class PainterCanvasView @JvmOverloads constructor(
             }
             currentAction = TouchAction.NONE
             activeBezierNodeIndex = -1
+            activeSnapX = null
+            activeSnapY = null
             return true
         }
 
@@ -846,11 +1049,10 @@ class PainterCanvasView @JvmOverloads constructor(
                     return true
                 }
 
-                // 0. Check Bezier interactive node drag or tap-to-add
                 val sel = getSelectedLayer()
                 if (sel is BezierLayer && isBezierEditMode && !sel.isLocked && sel.isVisible) {
                     val (lx, ly) = canvasToLayerLocal(sel, cx, cy)
-                    val hitR = 46f / (viewScale * sel.scale).coerceAtLeast(0.2f)
+                    val hitR = 54f / (viewScale * sel.scale).coerceAtLeast(0.2f)
                     val hitIdx = sel.points.indexOfFirst { hypot(lx - it.x, ly - it.y) <= hitR }
                     if (hitIdx >= 0) {
                         activeBezierNodeIndex = hitIdx
@@ -866,7 +1068,6 @@ class PainterCanvasView @JvmOverloads constructor(
                     }
                 }
 
-                // 1. Check scale/rotate handle on selected unlocked layer
                 if (sel != null && !sel.isLocked && sel.isVisible && sel !is DrawLayer && isHitOnHandle(sel, cx, cy)) {
                     currentAction = TouchAction.TRANSFORM_HANDLE
                     initialLayerScale = sel.scale
@@ -876,7 +1077,6 @@ class PainterCanvasView @JvmOverloads constructor(
                     return true
                 }
 
-                // 2. Check drag on selected unlocked layer
                 if (sel != null && !sel.isLocked && sel.isVisible && sel !is DrawLayer && isPointInLayer(sel, cx, cy)) {
                     val now = System.currentTimeMillis()
                     if (sel is TextLayer && lastTapLayerId == sel.id && now - lastTapTime < 300L) {
@@ -890,7 +1090,6 @@ class PainterCanvasView @JvmOverloads constructor(
                     return true
                 }
 
-                // 3. Hit-test top-most unlocked visible layer
                 val hit = project.layers.asReversed().firstOrNull {
                     it.isVisible && !it.isLocked && it !is DrawLayer && isPointInLayer(it, cx, cy)
                 }
@@ -931,6 +1130,7 @@ class PainterCanvasView @JvmOverloads constructor(
                         if (sel != null && !sel.isLocked) {
                             sel.x += (event.x - lastTouchX) / viewScale
                             sel.y += (event.y - lastTouchY) / viewScale
+                            applySmartSnapping(sel)
                             invalidate()
                         }
                     }
@@ -940,7 +1140,18 @@ class PainterCanvasView @JvmOverloads constructor(
                             val dist = max(hypot(cx - sel.x, cy - sel.y), 10f)
                             val angle = Math.toDegrees(atan2((cy - sel.y).toDouble(), (cx - sel.x).toDouble())).toFloat()
                             sel.scale = (initialLayerScale * (dist / initialHandleDist)).coerceIn(0.15f, 8f)
-                            sel.rotation = initialLayerRotation + (angle - initialHandleAngle)
+                            var newRot = initialLayerRotation + (angle - initialHandleAngle)
+                            // Gentle magnetic snap to 0/90/180/-90 when Smart Guides enabled
+                            if (smartGuidesEnabled) {
+                                val normalized = ((newRot % 360f) + 360f) % 360f
+                                for (cardinal in listOf(0f, 90f, 180f, 270f, 360f)) {
+                                    if (abs(normalized - cardinal) < 4f) {
+                                        newRot = if (cardinal == 360f) 0f else cardinal
+                                        break
+                                    }
+                                }
+                            }
+                            sel.rotation = newRot
                             invalidate()
                         }
                     }
@@ -961,6 +1172,8 @@ class PainterCanvasView @JvmOverloads constructor(
                 }
                 currentAction = TouchAction.NONE
                 activeBezierNodeIndex = -1
+                activeSnapX = null
+                activeSnapY = null
                 invalidate()
                 return true
             }
@@ -1026,7 +1239,7 @@ class PainterCanvasView @JvmOverloads constructor(
     private fun isPointInLayer(layer: PainterLayer, cx: Float, cy: Float): Boolean {
         val (lx, ly) = canvasToLayerLocal(layer, cx, cy)
         val bounds = layer.measureLocalBounds(::resolveTypeface)
-        val pad = 16f / (viewScale * layer.scale).coerceAtLeast(0.2f)
+        val pad = 22f / (viewScale * layer.scale).coerceAtLeast(0.2f)
         return lx >= bounds.left - pad && lx <= bounds.right + pad &&
             ly >= bounds.top - pad && ly <= bounds.bottom + pad
     }
@@ -1034,7 +1247,7 @@ class PainterCanvasView @JvmOverloads constructor(
     private fun isHitOnHandle(layer: PainterLayer, cx: Float, cy: Float): Boolean {
         val (lx, ly) = canvasToLayerLocal(layer, cx, cy)
         val bounds = layer.measureLocalBounds(::resolveTypeface)
-        val hitR = 44f / (viewScale * layer.scale).coerceAtLeast(0.2f)
+        val hitR = 54f / (viewScale * layer.scale).coerceAtLeast(0.2f)
         return hypot(lx - bounds.right, ly - bounds.bottom) <= hitR
     }
 
@@ -1091,6 +1304,20 @@ class PainterCanvasView @JvmOverloads constructor(
         val sat = if (f.grayscale) 0f else f.saturation
         val satMatrix = ColorMatrix().apply { setSaturation(sat) }
         cm.postConcat(satMatrix)
+
+        // Warmth (red/blue balance)
+        if (abs(f.warmth) > 0.01f) {
+            val w = f.warmth.coerceIn(-1f, 1f) * 0.25f
+            val warmMatrix = ColorMatrix(
+                floatArrayOf(
+                    1f + w, 0f, 0f, 0f, 0f,
+                    0f, 1f + w * 0.15f, 0f, 0f, 0f,
+                    0f, 0f, 1f - w, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            cm.postConcat(warmMatrix)
+        }
 
         if (f.sepia > 0.01f) {
             val s = f.sepia.coerceIn(0f, 1f)

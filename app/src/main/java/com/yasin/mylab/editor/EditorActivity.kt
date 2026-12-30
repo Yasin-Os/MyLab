@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.Editable
@@ -16,6 +17,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -28,8 +31,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.yasin.mylab.R
+import com.yasin.mylab.editor.canvas.CanvasTransformHelper
 import com.yasin.mylab.editor.canvas.PainterCanvasView
 import com.yasin.mylab.editor.canvas.ShapePreviewView
 import com.yasin.mylab.editor.model.ArrowHeadStyle
@@ -38,6 +41,7 @@ import com.yasin.mylab.editor.model.BackgroundConfig
 import com.yasin.mylab.editor.model.BackgroundMode
 import com.yasin.mylab.editor.model.BezierLayer
 import com.yasin.mylab.editor.model.BezierNode
+import com.yasin.mylab.editor.model.BgBlurMode
 import com.yasin.mylab.editor.model.BrushMode
 import com.yasin.mylab.editor.model.CanvasFilterConfig
 import com.yasin.mylab.editor.model.DrawLayer
@@ -55,13 +59,18 @@ import com.yasin.mylab.editor.storage.ProjectMeta
 import com.yasin.mylab.editor.storage.ProjectRepository
 import com.yasin.mylab.editor.storage.ProjectStorage
 import com.yasin.mylab.editor.storage.TextStyleStore
+import com.yasin.mylab.editor.ui.AppThemes
+import com.yasin.mylab.editor.ui.ColorPickerDialogHelper
+import com.yasin.mylab.editor.ui.EditorPrefs
 import com.yasin.mylab.editor.ui.MaxHeightScrollView
+import com.yasin.mylab.editor.ui.StudioTheme
 import com.yasin.mylab.editor.undo.UndoRedoManager
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class EditorActivity : AppCompatActivity() {
 
@@ -87,6 +96,17 @@ class EditorActivity : AppCompatActivity() {
         ARROW("Arrow")
     }
 
+    private enum class SizeUnit(val label: String, val pxPerUnit: Float) {
+        PX("px", 1f),
+        IN("in", 300f),
+        CM("cm", 300f / 2.54f),
+        MM("mm", 300f / 25.4f)
+    }
+
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var topDivider: View
+    private lateinit var bottomDivider: View
     private lateinit var canvasView: PainterCanvasView
     private lateinit var optionsPanelContainer: LinearLayout
     private lateinit var optionsScroll: MaxHeightScrollView
@@ -94,26 +114,46 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var optionsTitle: TextView
     private lateinit var bottomTabsContainer: LinearLayout
     private lateinit var titleText: TextView
+    private lateinit var btnMenu: ImageButton
     private lateinit var btnUndo: ImageButton
     private lateinit var btnRedo: ImageButton
     private lateinit var btnLayers: TextView
+    private lateinit var btnGridToggle: TextView
+    private lateinit var btnNudge: TextView
+    private lateinit var btnSave: TextView
+    private lateinit var btnClosePanel: ImageButton
+    private lateinit var btnExitFullscreen: TextView
 
     private val undoManager = UndoRedoManager()
+    private lateinit var currentTheme: StudioTheme
     private var activePanel: ActivePanel? = null
-    private var activeTextSubTab = 0 // 0=Font/Size, 1=Color, 2=Stroke/Shadow, 3=Curve/Space, 4=Box/Opacity
+    private var activeTextSubTab = 0       // 0=Font/Size, 1=Color, 2=Stroke/Shadow, 3=Curve/Space, 4=Box/Opacity
     private var activeAddTool = AddSubTool.SHAPES
     private var activeStickerCategoryIdx = 0
-    private var activeBgSubTab = 0   // 0=Color/Grad, 1=Image/Size, 2=Filters/Effects
+    private var activeBgSubTab = 0         // 0=Color, 1=Blur, 2=Filters, 3=Size, 4=Crop/Rotate, 5=Vignette/Noise/Stripes
+    private var activeSettingsSubTab = 0   // 0=Themes, 1=Smart Guides, 2=Resources, 3=Notes
+    private var selectedSizeUnit = SizeUnit.PX
+    private var lockAspectOnResize = false
+    private var isFullscreen = false
+    private var nudgeStepPx = 10f
     private var projectSearchQuery: String = ""
 
-    // Palette
-    private val colorBgDark by lazy { ContextCompat.getColor(this, R.color.mp_bg_dark) }
-    private val colorSurface by lazy { ContextCompat.getColor(this, R.color.mp_surface) }
-    private val colorSurfaceAlt by lazy { ContextCompat.getColor(this, R.color.mp_surface_elevated) }
-    private val colorEmerald by lazy { ContextCompat.getColor(this, R.color.mp_emerald) }
-    private val colorGold by lazy { ContextCompat.getColor(this, R.color.mp_gold) }
-    private val colorTextPrimary by lazy { ContextCompat.getColor(this, R.color.mp_text_primary) }
-    private val colorTextSecondary by lazy { ContextCompat.getColor(this, R.color.mp_text_secondary) }
+    // Theme-backed color properties
+    private val colorBgDark get() = currentTheme.bgDark
+    private val colorSurface get() = currentTheme.surface
+    private val colorSurfaceAlt get() = currentTheme.surfaceElevated
+    private val colorEmerald get() = currentTheme.accentPrimary
+    private val colorGold get() = currentTheme.accentSecondary
+    private val colorTextPrimary get() = currentTheme.textPrimary
+    private val colorTextSecondary get() = currentTheme.textSecondary
+    private val colorDivider get() = currentTheme.divider
+    private val colorSelectedCard get() = currentTheme.selectedCardBg
+
+    private fun dialogThemeRes(): Int =
+        if (currentTheme.isLight) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        else android.R.style.Theme_DeviceDefault_Dialog_Alert
+
+    private fun newDialog(): AlertDialog.Builder = AlertDialog.Builder(this, dialogThemeRes())
 
     // Activity Result Launchers
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -146,8 +186,13 @@ class EditorActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentTheme = AppThemes.byId(EditorPrefs.getThemeId(this))
         setContentView(R.layout.activity_mp_editor)
 
+        rootContainer = findViewById(R.id.mp_root_container)
+        topBar = findViewById(R.id.mp_top_bar)
+        topDivider = findViewById(R.id.mp_top_divider)
+        bottomDivider = findViewById(R.id.mp_bottom_divider)
         canvasView = findViewById(R.id.mp_canvas_view)
         optionsPanelContainer = findViewById(R.id.mp_options_panel)
         optionsScroll = findViewById(R.id.mp_options_scroll)
@@ -155,21 +200,88 @@ class EditorActivity : AppCompatActivity() {
         optionsTitle = findViewById(R.id.mp_options_title)
         bottomTabsContainer = findViewById(R.id.mp_bottom_tabs)
         titleText = findViewById(R.id.mp_title_text)
+        btnMenu = findViewById(R.id.mp_btn_menu)
         btnUndo = findViewById(R.id.mp_btn_undo)
         btnRedo = findViewById(R.id.mp_btn_redo)
         btnLayers = findViewById(R.id.mp_btn_layers)
+        btnGridToggle = findViewById(R.id.mp_btn_grid_toggle)
+        btnNudge = findViewById(R.id.mp_btn_nudge)
+        btnSave = findViewById(R.id.mp_btn_save)
+        btnClosePanel = findViewById(R.id.mp_btn_close_panel)
+        btnExitFullscreen = findViewById(R.id.mp_btn_exit_fullscreen)
 
-        optionsScroll.maxHeightPx = (resources.displayMetrics.heightPixels * 0.42f).toInt().coerceAtLeast(dp(220))
+        optionsScroll.maxHeightPx = (resources.displayMetrics.heightPixels * 0.44f).toInt().coerceAtLeast(dp(230))
+
+        // Restore persisted smart guides & grid settings
+        canvasView.smartGuidesEnabled = EditorPrefs.isSmartGuidesEnabled(this)
+        canvasView.showGrid = EditorPrefs.isShowGrid(this)
+        canvasView.gridDivisions = EditorPrefs.getGridDivisions(this)
 
         setupTopBar()
         setupBottomTabs()
         setupCanvasCallbacks()
+        applyThemeToChrome()
         initStarterProject()
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (EditorPrefs.isAutoSaveEnabled(this)) {
+            ProjectStorage.saveAutosave(this, canvasView.project)
+        }
+    }
+
+    private fun triggerAutosave() {
+        if (EditorPrefs.isAutoSaveEnabled(this)) {
+            ProjectStorage.saveAutosave(this, canvasView.project)
+        }
+    }
+
+    private fun applyThemeToChrome() {
+        rootContainer.setBackgroundColor(colorBgDark)
+        topBar.setBackgroundColor(colorSurface)
+        topDivider.setBackgroundColor(colorDivider)
+        bottomDivider.setBackgroundColor(colorDivider)
+        optionsPanelContainer.setBackgroundColor(colorSurface)
+        bottomTabsContainer.setBackgroundColor(colorSurface)
+        canvasView.canvasBackdropColor = colorBgDark
+
+        titleText.setTextColor(colorTextPrimary)
+        optionsTitle.setTextColor(colorGold)
+        btnMenu.setColorFilter(colorGold)
+        btnUndo.setColorFilter(colorTextPrimary)
+        btnRedo.setColorFilter(colorTextPrimary)
+        btnClosePanel.setColorFilter(colorTextSecondary)
+        btnSave.background = roundRectDrawable(colorEmerald, colorEmerald, 0, 18f)
+        btnSave.setTextColor(Color.BLACK)
+        btnExitFullscreen.background = roundRectDrawable(
+            Color.argb(220, Color.red(colorSurface), Color.green(colorSurface), Color.blue(colorSurface)),
+            colorGold, 1, 20f
+        )
+        btnExitFullscreen.setTextColor(colorGold)
+
+        updateTopBarIndicators()
+        updateBottomTabHighlights()
+        refreshActivePanel()
+    }
+
+    private fun updateTopBarIndicators() {
+        btnGridToggle.setTextColor(if (canvasView.showGrid) colorEmerald else colorTextSecondary)
+        btnNudge.setTextColor(if (canvasView.getSelectedLayer() != null) colorGold else colorTextSecondary)
+        btnLayers.setTextColor(if (activePanel == ActivePanel.LAYERS) colorGold else colorTextPrimary)
+    }
+
     private fun setupTopBar() {
-        findViewById<ImageButton>(R.id.mp_btn_menu).setOnClickListener { showMainMenu() }
+        btnMenu.setOnClickListener { showMainMenu() }
         btnLayers.setOnClickListener { togglePanel(ActivePanel.LAYERS) }
+        btnGridToggle.setOnClickListener {
+            canvasView.showGrid = !canvasView.showGrid
+            EditorPrefs.setShowGrid(this, canvasView.showGrid)
+            updateTopBarIndicators()
+            if (activePanel == ActivePanel.SETTINGS) refreshActivePanel()
+            toast(if (canvasView.showGrid) "Grid overlay ON" else "Grid overlay OFF")
+        }
+        btnNudge.setOnClickListener { showAlignAndNudgeDialog() }
         btnUndo.setOnClickListener {
             undoManager.undo(canvasView.project)?.let { restored ->
                 canvasView.project = restored
@@ -177,6 +289,7 @@ class EditorActivity : AppCompatActivity() {
                 updateTitleBar()
                 refreshUndoRedoButtons()
                 refreshActivePanel()
+                triggerAutosave()
             }
         }
         btnRedo.setOnClickListener {
@@ -186,16 +299,17 @@ class EditorActivity : AppCompatActivity() {
                 updateTitleBar()
                 refreshUndoRedoButtons()
                 refreshActivePanel()
+                triggerAutosave()
             }
         }
-        findViewById<TextView>(R.id.mp_btn_save).setOnClickListener { showSaveDialog() }
-        findViewById<ImageButton>(R.id.mp_btn_close_panel).setOnClickListener {
-            closeOptionsPanel()
-        }
+        btnSave.setOnClickListener { showSaveDialog() }
+        btnClosePanel.setOnClickListener { closeOptionsPanel() }
+        btnExitFullscreen.setOnClickListener { setFullscreenMode(false) }
     }
 
     private fun setupCanvasCallbacks() {
         canvasView.onSelectionChanged = { layer ->
+            updateTopBarIndicators()
             if (activePanel == ActivePanel.ADD && !canvasView.isDrawMode) {
                 when (layer) {
                     is TableLayer -> activeAddTool = AddSubTool.TABLE
@@ -219,6 +333,7 @@ class EditorActivity : AppCompatActivity() {
             if (pushUndo) {
                 undoManager.pushSnapshot(canvasView.project)
                 refreshUndoRedoButtons()
+                triggerAutosave()
             }
         }
         canvasView.onTextDoubleTap = { textLayer ->
@@ -255,12 +370,56 @@ class EditorActivity : AppCompatActivity() {
         canvasView.selectedLayerId = project.layers.first().id
         undoManager.reset(project)
         updateTitleBar()
+        updateTopBarIndicators()
         refreshUndoRedoButtons()
     }
 
     private fun updateTitleBar() {
         val p = canvasView.project
         titleText.text = "${p.projectName} (${p.width}×${p.height})"
+    }
+
+    // ==================== FULLSCREEN MODE ====================
+    private fun setFullscreenMode(enable: Boolean) {
+        isFullscreen = enable
+        if (enable) {
+            closeOptionsPanel()
+            topBar.visibility = View.GONE
+            topDivider.visibility = View.GONE
+            bottomDivider.visibility = View.GONE
+            bottomTabsContainer.visibility = View.GONE
+            btnExitFullscreen.visibility = View.VISIBLE
+            hideSystemBars(true)
+        } else {
+            topBar.visibility = View.VISIBLE
+            topDivider.visibility = View.VISIBLE
+            bottomDivider.visibility = View.VISIBLE
+            bottomTabsContainer.visibility = View.VISIBLE
+            btnExitFullscreen.visibility = View.GONE
+            hideSystemBars(false)
+        }
+        canvasView.post { canvasView.resetViewport() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars(hide: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val ctrl = window.insetsController ?: return
+            if (hide) {
+                ctrl.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                ctrl.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (hide) {
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            } else {
+                View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
     }
 
     // ==================== PIXELLAB-STYLE 5 BOTTOM TABS ====================
@@ -270,7 +429,9 @@ class EditorActivity : AppCompatActivity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    setMargins(dp(2), dp(5), dp(2), dp(5))
+                }
                 setPadding(dp(2), dp(4), dp(2), dp(4))
                 tag = tab
                 setOnClickListener { onBottomTabClicked(tab) }
@@ -278,7 +439,7 @@ class EditorActivity : AppCompatActivity() {
 
             val iconView = TextView(this).apply {
                 text = tab.icon
-                textSize = 18f
+                textSize = 19f
                 gravity = Gravity.CENTER
                 setTextColor(colorTextSecondary)
                 tag = "icon"
@@ -286,22 +447,15 @@ class EditorActivity : AppCompatActivity() {
 
             val labelView = TextView(this).apply {
                 text = tab.label
-                textSize = 10f
+                textSize = 10.5f
                 gravity = Gravity.CENTER
                 setTextColor(colorTextSecondary)
                 maxLines = 1
                 tag = "label"
             }
 
-            val indicator = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(28), dp(2)).apply { topMargin = dp(2) }
-                setBackgroundColor(Color.TRANSPARENT)
-                tag = "indicator"
-            }
-
             item.addView(iconView)
             item.addView(labelView)
-            item.addView(indicator)
             bottomTabsContainer.addView(item)
         }
         updateBottomTabHighlights()
@@ -326,6 +480,7 @@ class EditorActivity : AppCompatActivity() {
         activePanel = target
         syncInteractiveCanvasModes()
         updateBottomTabHighlights()
+        updateTopBarIndicators()
         optionsPanelContainer.visibility = View.VISIBLE
         refreshActivePanel()
     }
@@ -337,6 +492,7 @@ class EditorActivity : AppCompatActivity() {
         canvasView.isBezierAddPointMode = false
         optionsPanelContainer.visibility = View.GONE
         updateBottomTabHighlights()
+        updateTopBarIndicators()
         canvasView.invalidate()
     }
 
@@ -365,29 +521,27 @@ class EditorActivity : AppCompatActivity() {
             val isSelected = (tab == selectedTab)
             val iconView = item.findViewWithTag<TextView>("icon")
             val labelView = item.findViewWithTag<TextView>("label")
-            val indicator = item.findViewWithTag<View>("indicator")
 
             if (isSelected) {
+                item.background = roundRectDrawable(colorSelectedCard, colorEmerald, 1, 12f)
                 iconView.setTextColor(colorEmerald)
                 labelView.setTextColor(colorGold)
-                indicator.setBackgroundColor(colorEmerald)
             } else {
+                item.background = null
                 iconView.setTextColor(colorTextSecondary)
                 labelView.setTextColor(colorTextSecondary)
-                indicator.setBackgroundColor(Color.TRANSPARENT)
             }
         }
-        btnLayers.setTextColor(if (activePanel == ActivePanel.LAYERS) colorGold else colorTextPrimary)
     }
 
     private fun refreshActivePanel() {
         val panel = activePanel ?: return
         optionsTitle.text = when (panel) {
             ActivePanel.HOME -> "Home & My Projects"
-            ActivePanel.TEXT -> "Text"
+            ActivePanel.TEXT -> "Text Studio"
             ActivePanel.ADD -> "Add • ${activeAddTool.label}"
-            ActivePanel.BACKGROUND -> "Background & Effects"
-            ActivePanel.SETTINGS -> "Settings"
+            ActivePanel.BACKGROUND -> "Background & Studio FX"
+            ActivePanel.SETTINGS -> "Settings & Workspace"
             ActivePanel.LAYERS -> "Layers (${canvasView.project.layers.size})"
         }
         optionsContent.removeAllViews()
@@ -402,7 +556,119 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== SHARED LAYER ACTIONS (COPY / FRONT / BACK / DELETE) ====================
+    // ==================== PRECISION ALIGN & NUDGE DIALOG ====================
+    private fun showAlignAndNudgeDialog() {
+        val layer = canvasView.getSelectedLayer()
+        if (layer == null || layer is DrawLayer) {
+            toast("Select a movable layer on canvas first")
+            return
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(colorBgDark)
+        }
+        val posLabel = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(colorGold)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }
+        fun refreshPos() {
+            posLabel.text = "${layer.name} • X: ${layer.x.roundToInt()}  Y: ${layer.y.roundToInt()}  Rot: ${layer.rotation.roundToInt()}°"
+        }
+        refreshPos()
+        root.addView(posLabel)
+
+        root.addView(sectionTitle("Quick Align to Canvas"))
+        val alignRow1 = horizontalRow().apply {
+            addView(pillButton("Center Both", colorEmerald, Color.BLACK) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x = canvasView.project.width / 2f
+                layer.y = canvasView.project.height / 2f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Center H", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x = canvasView.project.width / 2f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Center V", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.y = canvasView.project.height / 2f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+        }
+        val alignRow2 = horizontalRow().apply {
+            addView(pillButton("Left", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x = canvasView.project.width * 0.18f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Right", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x = canvasView.project.width * 0.82f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Top", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.y = canvasView.project.height * 0.16f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Bottom", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.y = canvasView.project.height * 0.84f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("0° Rot", colorSurfaceAlt, colorGold) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.rotation = 0f
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+        }
+        root.addView(wrapHScroll(alignRow1))
+        root.addView(wrapHScroll(alignRow2))
+
+        root.addView(sectionTitle("Precision Nudge Step"))
+        val stepRow = horizontalRow()
+        listOf(1f to "1 px", 5f to "5 px", 10f to "10 px", 25f to "25 px").forEach { (step, lbl) ->
+            val sel = nudgeStepPx == step
+            stepRow.addView(pillButton(lbl, if (sel) colorGold else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
+                nudgeStepPx = step
+                toast("Nudge step: $lbl")
+            })
+        }
+        root.addView(wrapHScroll(stepRow))
+
+        val nudgeRow = horizontalRow().apply {
+            gravity = Gravity.CENTER
+            addView(pillButton("◀ Left", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x -= nudgeStepPx; canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("▲ Up", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.y -= nudgeStepPx; canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("▼ Down", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.y += nudgeStepPx; canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+            addView(pillButton("Right ▶", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                layer.x += nudgeStepPx; canvasView.invalidate(); refreshUndoRedoButtons(); refreshPos(); triggerAutosave()
+            })
+        }
+        root.addView(wrapHScroll(nudgeRow))
+
+        newDialog()
+            .setTitle("Align & Precision Nudge")
+            .setView(root)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    // ==================== SHARED LAYER ACTIONS ====================
     private fun duplicateLayer(layer: PainterLayer) {
         undoManager.pushSnapshot(canvasView.project)
         val clone = when (val c = layer.deepCopy()) {
@@ -421,6 +687,7 @@ class EditorActivity : AppCompatActivity() {
         canvasView.invalidate()
         refreshUndoRedoButtons()
         refreshActivePanel()
+        triggerAutosave()
         toast("Layer copied")
     }
 
@@ -434,6 +701,7 @@ class EditorActivity : AppCompatActivity() {
             canvasView.invalidate()
             refreshUndoRedoButtons()
             refreshActivePanel()
+            triggerAutosave()
             toast("Moved to front")
         }
     }
@@ -448,6 +716,7 @@ class EditorActivity : AppCompatActivity() {
             canvasView.invalidate()
             refreshUndoRedoButtons()
             refreshActivePanel()
+            triggerAutosave()
             toast("Sent to back")
         }
     }
@@ -464,6 +733,7 @@ class EditorActivity : AppCompatActivity() {
             canvasView.invalidate()
             refreshUndoRedoButtons()
             refreshActivePanel()
+            triggerAutosave()
             toast("Removed layer")
         }
     }
@@ -472,6 +742,7 @@ class EditorActivity : AppCompatActivity() {
         row.addView(pillButton("Copy", colorSurfaceAlt, colorTextPrimary) { duplicateLayer(layer) })
         row.addView(pillButton("To Front", colorSurfaceAlt, colorTextPrimary) { bringLayerToFront(layer) })
         row.addView(pillButton("To Back", colorSurfaceAlt, colorTextPrimary) { sendLayerToBack(layer) })
+        row.addView(pillButton("Align", colorSurfaceAlt, colorGold) { showAlignAndNudgeDialog() })
         row.addView(pillButton("Delete", colorSurfaceAlt, Color.parseColor("#F87171")) { deleteLayer(layer) })
     }
 
@@ -487,43 +758,36 @@ class EditorActivity : AppCompatActivity() {
 
         optionsContent.addView(sectionTitle("Canvas Presets"))
         val presetRow = horizontalRow()
-        PresetsAndQuotes.canvasPresets.forEach { preset ->
+        PresetsAndQuotes.canvasPresets.take(7).forEach { preset ->
             val isCurrent = canvasView.project.width == preset.width && canvasView.project.height == preset.height
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setPadding(dp(11), dp(7), dp(11), dp(7))
                 background = roundRectDrawable(
-                    if (isCurrent) Color.parseColor("#18362B") else colorSurfaceAlt,
-                    if (isCurrent) colorEmerald else Color.parseColor("#2A3B34"),
+                    if (isCurrent) colorSelectedCard else colorSurfaceAlt,
+                    if (isCurrent) colorEmerald else colorDivider,
                     if (isCurrent) 2 else 1,
-                    10f
+                    12f
                 )
                 val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 lp.marginEnd = dp(8)
                 layoutParams = lp
-                setOnClickListener {
-                    applyCanvasSize(preset.width, preset.height, preset.label)
-                }
+                setOnClickListener { applyCanvasSize(preset.width, preset.height, preset.label) }
             }
 
-            val maxBox = dp(24).toFloat()
+            val maxBox = dp(26).toFloat()
             val ratio = preset.width.toFloat() / preset.height.toFloat()
             val boxW = if (ratio >= 1f) maxBox.toInt() else (maxBox * ratio).toInt().coerceAtLeast(dp(12))
             val boxH = if (ratio >= 1f) (maxBox / ratio).toInt().coerceAtLeast(dp(12)) else maxBox.toInt()
             val previewBox = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(boxW, boxH).apply { bottomMargin = dp(4) }
-                background = roundRectDrawable(
-                    Color.TRANSPARENT,
-                    if (isCurrent) colorGold else colorTextSecondary,
-                    1,
-                    3f
-                )
+                background = roundRectDrawable(Color.TRANSPARENT, if (isCurrent) colorGold else colorTextSecondary, 1, 3f)
             }
 
             val ratioTv = TextView(this).apply {
                 text = preset.label
-                textSize = 12f
+                textSize = 12.5f
                 setTextColor(if (isCurrent) colorGold else colorTextPrimary)
                 gravity = Gravity.CENTER
             }
@@ -553,11 +817,11 @@ class EditorActivity : AppCompatActivity() {
             hint = "Search projects by name or size..."
             setHintTextColor(colorTextSecondary)
             setTextColor(colorTextPrimary)
-            textSize = 12.5f
+            textSize = 13f
             setText(projectSearchQuery)
             setSelection(projectSearchQuery.length)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = roundRectDrawable(colorSurfaceAlt, Color.parseColor("#2A3B34"), 1, 10f)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 12f)
             isSingleLine = true
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.bottomMargin = dp(6)
@@ -571,16 +835,14 @@ class EditorActivity : AppCompatActivity() {
             projectsListContainer.removeAllViews()
             val list = ProjectRepository.listProjects(this, query)
             emptyHint.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
-            if (list.isEmpty() && query.isNotBlank()) {
-                emptyHint.text = "No projects match \"$query\"."
+            emptyHint.text = if (list.isEmpty() && query.isNotBlank()) {
+                "No projects match \"$query\"."
             } else {
-                emptyHint.text = "No saved projects yet. Tap 'Save Project' to save your current design."
+                "No saved projects yet. Tap 'Save Project' to save your current design."
             }
             list.forEach { meta ->
                 projectsListContainer.addView(
-                    buildProjectCard(meta, compact = true) {
-                        renderInlineProjects(projectSearchQuery)
-                    }
+                    buildProjectCard(meta, compact = true) { renderInlineProjects(projectSearchQuery) }
                 )
             }
         }
@@ -602,15 +864,15 @@ class EditorActivity : AppCompatActivity() {
         onRefresh: () -> Unit
     ): View {
         val isCurrent = canvasView.project.projectId == meta.id
-        val cardW = if (compact) dp(156) else ViewGroup.LayoutParams.MATCH_PARENT
+        val cardW = if (compact) dp(164) else ViewGroup.LayoutParams.MATCH_PARENT
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = roundRectDrawable(
-                if (isCurrent) Color.parseColor("#18362B") else colorSurfaceAlt,
-                if (isCurrent) colorEmerald else Color.parseColor("#2A3B34"),
+                if (isCurrent) colorSelectedCard else colorSurfaceAlt,
+                if (isCurrent) colorEmerald else colorDivider,
                 1,
-                10f
+                12f
             )
             layoutParams = LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 if (compact) marginEnd = dp(8) else bottomMargin = dp(8)
@@ -620,22 +882,18 @@ class EditorActivity : AppCompatActivity() {
         val thumbView = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                if (compact) dp(84) else dp(128)
+                if (compact) dp(88) else dp(132)
             ).apply { bottomMargin = dp(6) }
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(colorBgDark)
             val bmp = ProjectRepository.loadThumbnailBitmap(meta.thumbPath)
-            if (bmp != null) {
-                setImageBitmap(bmp)
-            } else {
-                setImageResource(android.R.drawable.ic_menu_gallery)
-            }
+            if (bmp != null) setImageBitmap(bmp) else setImageResource(android.R.drawable.ic_menu_gallery)
             setOnClickListener { openSavedProject(meta) }
         }
 
         val nameTv = TextView(this).apply {
             text = meta.name
-            textSize = 12.5f
+            textSize = 13f
             setTextColor(if (isCurrent) colorGold else colorTextPrimary)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -656,9 +914,7 @@ class EditorActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        btnRow.addView(miniCardBtn("Edit", colorEmerald, Color.BLACK) {
-            openSavedProject(meta)
-        })
+        btnRow.addView(miniCardBtn("Edit", colorEmerald, Color.BLACK) { openSavedProject(meta) })
         btnRow.addView(miniCardBtn("Dup", colorSurface, colorGold) {
             val dup = ProjectRepository.duplicateProject(this, meta.id)
             if (dup != null) {
@@ -682,11 +938,11 @@ class EditorActivity : AppCompatActivity() {
     private fun miniCardBtn(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = label
-            textSize = 10.5f
+            textSize = 11f
             setTextColor(fg)
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(4), dp(6), dp(4))
-            background = roundRectDrawable(bg, Color.parseColor("#2A3B34"), 1, 8f)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = roundRectDrawable(bg, colorDivider, 1, 8f)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(4)
             }
@@ -702,8 +958,10 @@ class EditorActivity : AppCompatActivity() {
             canvasView.resetViewport()
             undoManager.reset(project)
             updateTitleBar()
+            updateTopBarIndicators()
             refreshUndoRedoButtons()
             refreshActivePanel()
+            triggerAutosave()
             toast("Opened: ${meta.name}")
         } else {
             toast("Could not load project")
@@ -711,7 +969,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteProject(meta: ProjectMeta, onDeleted: () -> Unit) {
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Delete Project")
             .setMessage("Delete \"${meta.name}\"? This cannot be undone.")
             .setPositiveButton("Delete") { _, _ ->
@@ -740,20 +998,16 @@ class EditorActivity : AppCompatActivity() {
             setHintTextColor(colorTextSecondary)
             setTextColor(colorTextPrimary)
             setText(localQuery)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = roundRectDrawable(colorSurfaceAlt, colorEmerald, 1, 10f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundRectDrawable(colorSurfaceAlt, colorEmerald, 1, 12f)
             isSingleLine = true
         }
         root.addView(searchInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(10)
         })
 
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val scroll = ScrollView(this).apply {
-            addView(listContainer)
-        }
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(listContainer) }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(380)))
 
         fun populate(q: String) {
@@ -772,8 +1026,7 @@ class EditorActivity : AppCompatActivity() {
                 val leftWrap = LinearLayout(this).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
                 }
-                val meta1 = items[i]
-                leftWrap.addView(buildProjectCard(meta1, compact = false) {
+                leftWrap.addView(buildProjectCard(items[i], compact = false) {
                     populate(localQuery)
                     if (activePanel == ActivePanel.HOME) refreshActivePanel()
                 })
@@ -783,8 +1036,7 @@ class EditorActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) }
                 }
                 if (i + 1 < items.size) {
-                    val meta2 = items[i + 1]
-                    rightWrap.addView(buildProjectCard(meta2, compact = false) {
+                    rightWrap.addView(buildProjectCard(items[i + 1], compact = false) {
                         populate(localQuery)
                         if (activePanel == ActivePanel.HOME) refreshActivePanel()
                     })
@@ -805,7 +1057,7 @@ class EditorActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = newDialog()
             .setTitle("My Projects")
             .setView(root)
             .setPositiveButton("Save Current") { _, _ -> showSaveToMyProjectsDialog() }
@@ -814,15 +1066,15 @@ class EditorActivity : AppCompatActivity() {
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
-    private fun showSaveToMyProjectsDialog() {
+    private fun showSaveToMyProjectsDialog(onSaved: (() -> Unit)? = null) {
         val input = EditText(this).apply {
             setText(canvasView.project.projectName)
-            setTextColor(Color.WHITE)
+            setTextColor(colorTextPrimary)
             setHintTextColor(colorTextSecondary)
             hint = "Project name"
             setSelection(text.length)
         }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Save to My Projects")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
@@ -840,6 +1092,7 @@ class EditorActivity : AppCompatActivity() {
                     updateTitleBar()
                     if (activePanel == ActivePanel.HOME) refreshActivePanel()
                     toast("Saved project: ${meta.name}")
+                    onSaved?.invoke()
                 } else {
                     toast("Failed to save project")
                 }
@@ -859,6 +1112,7 @@ class EditorActivity : AppCompatActivity() {
                     updateTitleBar()
                     if (activePanel == ActivePanel.HOME) refreshActivePanel()
                     toast("Saved new copy: ${meta.name}")
+                    onSaved?.invoke()
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -867,7 +1121,7 @@ class EditorActivity : AppCompatActivity() {
 
     private fun showNewProjectDialog() {
         val labels = PresetsAndQuotes.canvasPresets.map { "${it.label} — ${it.subtitle} (${it.width}×${it.height})" }.toTypedArray()
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("New Project — Choose Canvas Preset")
             .setItems(labels) { _, which ->
                 val preset = PresetsAndQuotes.canvasPresets[which]
@@ -881,8 +1135,10 @@ class EditorActivity : AppCompatActivity() {
                 canvasView.resetViewport()
                 undoManager.reset(fresh)
                 updateTitleBar()
+                updateTopBarIndicators()
                 refreshUndoRedoButtons()
                 refreshActivePanel()
+                triggerAutosave()
                 toast("Created ${preset.label} canvas (${preset.width}×${preset.height})")
             }
             .setNegativeButton("Cancel", null)
@@ -890,23 +1146,26 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun applyCanvasSize(newWidth: Int, newHeight: Int, label: String? = null) {
+        val w = newWidth.coerceIn(64, 4096)
+        val h = newHeight.coerceIn(64, 4096)
         undoManager.pushSnapshot(canvasView.project)
-        canvasView.project.width = newWidth
-        canvasView.project.height = newHeight
+        canvasView.project.width = w
+        canvasView.project.height = h
         canvasView.invalidateDrawCache()
+        canvasView.invalidateBackgroundCache()
         canvasView.resetViewport()
         updateTitleBar()
         refreshUndoRedoButtons()
         refreshActivePanel()
-        val msg = if (label != null) "Canvas set to $label (${newWidth}×${newHeight})" else "Canvas resized to ${newWidth}×${newHeight}"
+        triggerAutosave()
+        val msg = if (label != null) "Canvas set to $label (${w}×${h})" else "Canvas resized to ${w}×${h}"
         toast(msg)
     }
 
-    // ==================== 2. TEXT OPTIONS (PHASE 2 ENHANCED) ====================
+    // ==================== 2. TEXT OPTIONS ====================
     private fun buildTextOptionsPanel() {
         val textLayer = canvasView.getSelectedLayer() as? TextLayer
 
-        // PixelLab Text Action Strip: + Add, Styles, Edit, Remover, Font Import, Copy, To Front, To Back, Quotes
         val topRow = horizontalRow().apply {
             addView(pillButton("+ Text", colorEmerald, Color.BLACK) { addNewTextLayer("New Text") })
             if (textLayer != null) {
@@ -917,6 +1176,7 @@ class EditorActivity : AppCompatActivity() {
                 addView(pillButton("Copy", colorSurfaceAlt, colorTextPrimary) { duplicateLayer(textLayer) })
                 addView(pillButton("To Front", colorSurfaceAlt, colorTextPrimary) { bringLayerToFront(textLayer) })
                 addView(pillButton("To Back", colorSurfaceAlt, colorTextPrimary) { sendLayerToBack(textLayer) })
+                addView(pillButton("Align", colorSurfaceAlt, colorGold) { showAlignAndNudgeDialog() })
             } else {
                 addView(pillButton("Font Import", colorSurfaceAlt, colorEmerald) { launchFontImport() })
             }
@@ -925,7 +1185,7 @@ class EditorActivity : AppCompatActivity() {
         optionsContent.addView(wrapHScroll(topRow))
 
         if (textLayer == null) {
-            optionsContent.addView(infoText("Select a text layer on canvas or tap '+ Text' to edit text."))
+            optionsContent.addView(infoText("Select a text layer on canvas or tap '+ Text' to start typing."))
             return
         }
 
@@ -960,19 +1220,7 @@ class EditorActivity : AppCompatActivity() {
                             refreshActivePanel()
                         }
                         btn.setOnLongClickListener {
-                            AlertDialog.Builder(this@EditorActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Delete Imported Font")
-                                .setMessage("Remove \"${fontFile.name}\"?")
-                                .setPositiveButton("Delete") { _, _ ->
-                                    if (textLayer.fontPath == fontFile.absolutePath) {
-                                        mutateText(textLayer) { fontPath = null }
-                                    }
-                                    fontFile.delete()
-                                    toast("Removed font")
-                                    refreshActivePanel()
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
+                            confirmDeleteImportedFont(fontFile)
                             true
                         }
                         addView(btn)
@@ -980,7 +1228,7 @@ class EditorActivity : AppCompatActivity() {
                 }
                 optionsContent.addView(wrapHScroll(fontRow))
 
-                optionsContent.addView(sliderRow("Font Size", textLayer.textSize.toInt(), 16, 240) { v ->
+                optionsContent.addView(sliderRow("Font Size", textLayer.textSize.toInt(), 16, 240, "px") { v ->
                     mutateText(textLayer, pushUndo = false) { textSize = v.toFloat() }
                 })
 
@@ -1012,36 +1260,36 @@ class EditorActivity : AppCompatActivity() {
 
             1 -> {
                 optionsContent.addView(infoText("Solid Color:"))
-                optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+                optionsContent.addView(colorSwatchRow(PALETTE_COLORS, textLayer.color) { chosen ->
                     mutateText(textLayer) { gradientColors = null; color = chosen }
                 })
                 optionsContent.addView(infoText("Gradient Presets:"))
                 val gradRow = horizontalRow()
                 GRADIENT_PRESETS.forEach { (name, pair) ->
                     gradRow.addView(pillButton(name, colorSurfaceAlt, colorGold) {
-                        mutateText(textLayer) { gradientColors = pair }
+                        mutateText(textLayer) { gradientColors = pair.clone() }
                         refreshActivePanel()
                     })
                 }
                 optionsContent.addView(wrapHScroll(gradRow))
                 if (textLayer.gradientColors != null) {
-                    optionsContent.addView(sliderRow("Gradient Angle", textLayer.gradientAngle.toInt(), 0, 360) { v ->
+                    optionsContent.addView(sliderRow("Gradient Angle", textLayer.gradientAngle.toInt(), 0, 360, "°") { v ->
                         mutateText(textLayer, pushUndo = false) { gradientAngle = v.toFloat() }
                     })
                 }
             }
 
             2 -> {
-                optionsContent.addView(sliderRow("Stroke Width", textLayer.strokeWidth.toInt(), 0, 28) { v ->
+                optionsContent.addView(sliderRow("Stroke Width", textLayer.strokeWidth.toInt(), 0, 28, "px") { v ->
                     mutateText(textLayer, pushUndo = false) { strokeWidth = v.toFloat() }
                 })
-                optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+                optionsContent.addView(colorSwatchRow(PALETTE_COLORS, textLayer.strokeColor) { chosen ->
                     mutateText(textLayer) { strokeColor = chosen }
                 })
-                optionsContent.addView(sliderRow("Shadow Blur", textLayer.shadowRadius.toInt(), 0, 35) { v ->
+                optionsContent.addView(sliderRow("Shadow Blur", textLayer.shadowRadius.toInt(), 0, 35, "px") { v ->
                     mutateText(textLayer, pushUndo = false) { shadowRadius = v.toFloat() }
                 })
-                optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+                optionsContent.addView(colorSwatchRow(PALETTE_COLORS, textLayer.shadowColor) { chosen ->
                     mutateText(textLayer) { shadowColor = Color.argb(200, Color.red(chosen), Color.green(chosen), Color.blue(chosen)) }
                 })
                 optionsContent.addView(sliderRow("Shadow X", (textLayer.shadowDx + 25).toInt(), 0, 50) { v ->
@@ -1056,36 +1304,36 @@ class EditorActivity : AppCompatActivity() {
                 optionsContent.addView(sliderRow("Text Curve", (textLayer.curveStrength + 100).toInt(), 0, 200) { v ->
                     mutateText(textLayer, pushUndo = false) { curveStrength = (v - 100).toFloat() }
                 })
-                optionsContent.addView(sliderRow("Letter Spacing", ((textLayer.letterSpacing + 0.1f) * 100).toInt(), 0, 90) { v ->
+                optionsContent.addView(sliderRow("Letter Space", ((textLayer.letterSpacing + 0.1f) * 100).toInt(), 0, 90) { v ->
                     mutateText(textLayer, pushUndo = false) { letterSpacing = (v / 100f) - 0.1f }
                 })
-                optionsContent.addView(sliderRow("Line Spacing", (textLayer.lineSpacingMultiplier * 100).toInt(), 80, 250) { v ->
+                optionsContent.addView(sliderRow("Line Spacing", (textLayer.lineSpacingMultiplier * 100).toInt(), 80, 250, "%") { v ->
                     mutateText(textLayer, pushUndo = false) { lineSpacingMultiplier = v / 100f }
                 })
-                optionsContent.addView(sliderRow("Rotation", (textLayer.rotation.toInt() + 180).coerceIn(0, 360), 0, 360) { v ->
+                optionsContent.addView(sliderRow("Rotation", (textLayer.rotation.toInt() + 180).coerceIn(0, 360), 0, 360, "°") { v ->
                     mutateText(textLayer, pushUndo = false) { rotation = (v - 180).toFloat() }
                 })
             }
 
             4 -> {
-                optionsContent.addView(sliderRow("Opacity", textLayer.opacity, 15, 255) { v ->
-                    mutateText(textLayer, pushUndo = false) { opacity = v }
+                optionsContent.addView(sliderRow("Opacity", (textLayer.opacity * 100 / 255), 5, 100, "%") { v ->
+                    mutateText(textLayer, pushUndo = false) { opacity = (v * 255 / 100).coerceIn(10, 255) }
                 })
                 optionsContent.addView(switchRow("Background Box", textLayer.bgEnabled) { checked ->
                     mutateText(textLayer) { bgEnabled = checked }
                     refreshActivePanel()
                 })
                 if (textLayer.bgEnabled) {
-                    optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+                    optionsContent.addView(colorSwatchRow(PALETTE_COLORS, textLayer.bgColor) { chosen ->
                         mutateText(textLayer) { bgColor = Color.argb(215, Color.red(chosen), Color.green(chosen), Color.blue(chosen)) }
                     })
-                    optionsContent.addView(sliderRow("Box Padding", textLayer.bgPaddingH.toInt(), 8, 80) { v ->
+                    optionsContent.addView(sliderRow("Box Padding", textLayer.bgPaddingH.toInt(), 8, 80, "px") { v ->
                         mutateText(textLayer, pushUndo = false) {
                             bgPaddingH = v.toFloat()
                             bgPaddingV = v * 0.6f
                         }
                     })
-                    optionsContent.addView(sliderRow("Corner Radius", textLayer.bgCornerRadius.toInt(), 0, 60) { v ->
+                    optionsContent.addView(sliderRow("Corner Radius", textLayer.bgCornerRadius.toInt(), 0, 60, "px") { v ->
                         mutateText(textLayer, pushUndo = false) { bgCornerRadius = v.toFloat() }
                     })
                 }
@@ -1095,6 +1343,23 @@ class EditorActivity : AppCompatActivity() {
 
     private fun launchFontImport() {
         importFontLauncher.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"))
+    }
+
+    private fun confirmDeleteImportedFont(fontFile: File) {
+        newDialog()
+            .setTitle("Delete Imported Font")
+            .setMessage("Remove \"${fontFile.name}\"?")
+            .setPositiveButton("Delete") { _, _ ->
+                canvasView.project.layers.filterIsInstance<TextLayer>().forEach { t ->
+                    if (t.fontPath == fontFile.absolutePath) t.fontPath = null
+                }
+                fontFile.delete()
+                canvasView.invalidate()
+                toast("Removed font")
+                refreshActivePanel()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showTextStylesDialog(layer: TextLayer) {
@@ -1119,6 +1384,7 @@ class EditorActivity : AppCompatActivity() {
                     canvasView.invalidate()
                     refreshUndoRedoButtons()
                     refreshActivePanel()
+                    triggerAutosave()
                     dlg?.dismiss()
                     toast("Applied style: ${preset.title}")
                 }
@@ -1137,7 +1403,7 @@ class EditorActivity : AppCompatActivity() {
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(10), dp(6), dp(8), dp(6))
+                        setPadding(dp(12), dp(8), dp(8), dp(8))
                         background = roundRectDrawable(colorSurfaceAlt, colorEmerald, 1, 10f)
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                             bottomMargin = dp(6)
@@ -1145,7 +1411,7 @@ class EditorActivity : AppCompatActivity() {
                     }
                     val tv = TextView(this).apply {
                         text = style.name
-                        textSize = 13f
+                        textSize = 13.5f
                         setTextColor(colorTextPrimary)
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                         setOnClickListener {
@@ -1154,6 +1420,7 @@ class EditorActivity : AppCompatActivity() {
                             canvasView.invalidate()
                             refreshUndoRedoButtons()
                             refreshActivePanel()
+                            triggerAutosave()
                             dlg?.dismiss()
                             toast("Applied: ${style.name}")
                         }
@@ -1172,17 +1439,17 @@ class EditorActivity : AppCompatActivity() {
 
         populateStyles()
 
-        dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        dlg = newDialog()
             .setTitle("Text Styles")
             .setView(root)
             .setPositiveButton("Save Current") { _, _ ->
                 val nameInput = EditText(this).apply {
                     hint = "Style name"
                     setHintTextColor(colorTextSecondary)
-                    setTextColor(Color.WHITE)
+                    setTextColor(colorTextPrimary)
                     setText("Style ${TextStyleStore.listStyles(this@EditorActivity).size + 1}")
                 }
-                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                newDialog()
                     .setTitle("Save Text Style")
                     .setView(nameInput)
                     .setPositiveButton("Save") { _, _ ->
@@ -1204,30 +1471,14 @@ class EditorActivity : AppCompatActivity() {
             "Reset Curve & Spacing",
             "Delete Text Layer"
         )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Text Remover")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        mutateText(layer) { resetFormatting() }
-                        refreshActivePanel()
-                        toast("Text formatting cleared")
-                    }
-                    1 -> {
-                        mutateText(layer) { strokeWidth = 0f; shadowRadius = 0f }
-                        refreshActivePanel()
-                        toast("Stroke & shadow removed")
-                    }
-                    2 -> {
-                        mutateText(layer) { bgEnabled = false }
-                        refreshActivePanel()
-                        toast("Background box removed")
-                    }
-                    3 -> {
-                        mutateText(layer) { curveStrength = 0f; letterSpacing = 0f; lineSpacingMultiplier = 1.15f }
-                        refreshActivePanel()
-                        toast("Curve & spacing reset")
-                    }
+                    0 -> { mutateText(layer) { resetFormatting() }; refreshActivePanel(); toast("Text formatting cleared") }
+                    1 -> { mutateText(layer) { strokeWidth = 0f; shadowRadius = 0f }; refreshActivePanel(); toast("Stroke & shadow removed") }
+                    2 -> { mutateText(layer) { bgEnabled = false }; refreshActivePanel(); toast("Background box removed") }
+                    3 -> { mutateText(layer) { curveStrength = 0f; letterSpacing = 0f; lineSpacingMultiplier = 1.15f }; refreshActivePanel(); toast("Curve & spacing reset") }
                     4 -> deleteLayer(layer)
                 }
             }
@@ -1235,7 +1486,7 @@ class EditorActivity : AppCompatActivity() {
             .show()
     }
 
-    // ==================== 3. ADD OBJECTS PANEL (PHASE 2 COMPLETE) ====================
+    // ==================== 3. ADD OBJECTS PANEL ====================
     private fun buildAddOptionsPanel() {
         val tabRow = horizontalRow()
         AddSubTool.values().forEach { tool ->
@@ -1261,7 +1512,6 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- 3A. TABLE TOOL ----------
     private fun buildTableOptionsPanel() {
         val table = canvasView.getSelectedLayer() as? TableLayer
         val topRow = horizontalRow().apply {
@@ -1279,41 +1529,29 @@ class EditorActivity : AppCompatActivity() {
                 addView(pillButton("Row +", colorSurfaceAlt, colorTextPrimary) {
                     if (table.rows < 10) {
                         undoManager.pushSnapshot(canvasView.project)
-                        table.rows++
-                        table.ensureGridSize()
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                        refreshActivePanel()
+                        table.rows++; table.ensureGridSize(); canvasView.invalidate()
+                        refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                     }
                 })
                 addView(pillButton("Row -", colorSurfaceAlt, colorTextPrimary) {
                     if (table.rows > 1) {
                         undoManager.pushSnapshot(canvasView.project)
-                        table.rows--
-                        table.ensureGridSize()
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                        refreshActivePanel()
+                        table.rows--; table.ensureGridSize(); canvasView.invalidate()
+                        refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                     }
                 })
                 addView(pillButton("Col +", colorSurfaceAlt, colorTextPrimary) {
                     if (table.cols < 8) {
                         undoManager.pushSnapshot(canvasView.project)
-                        table.cols++
-                        table.ensureGridSize()
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                        refreshActivePanel()
+                        table.cols++; table.ensureGridSize(); canvasView.invalidate()
+                        refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                     }
                 })
                 addView(pillButton("Col -", colorSurfaceAlt, colorTextPrimary) {
                     if (table.cols > 1) {
                         undoManager.pushSnapshot(canvasView.project)
-                        table.cols--
-                        table.ensureGridSize()
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                        refreshActivePanel()
+                        table.cols--; table.ensureGridSize(); canvasView.invalidate()
+                        refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                     }
                 })
                 appendLayerOrderActions(this, table)
@@ -1329,42 +1567,34 @@ class EditorActivity : AppCompatActivity() {
         optionsContent.addView(infoText("Grid: ${table.rows} rows × ${table.cols} columns"))
         optionsContent.addView(switchRow("Highlight Header Row", table.headerRow) { checked ->
             undoManager.pushSnapshot(canvasView.project)
-            table.headerRow = checked
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            table.headerRow = checked; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
-        optionsContent.addView(sliderRow("Width", table.width.toInt(), 200, 1040) { v ->
+        optionsContent.addView(sliderRow("Width", table.width.toInt(), 200, 1040, "px") { v ->
             table.width = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Height", table.height.toInt(), 120, 960) { v ->
+        optionsContent.addView(sliderRow("Height", table.height.toInt(), 120, 960, "px") { v ->
             table.height = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Text Size", table.textSize.toInt(), 14, 72) { v ->
+        optionsContent.addView(sliderRow("Text Size", table.textSize.toInt(), 14, 72, "px") { v ->
             table.textSize = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Border Width", table.borderWidth.toInt(), 0, 14) { v ->
+        optionsContent.addView(sliderRow("Border Width", table.borderWidth.toInt(), 0, 14, "px") { v ->
             table.borderWidth = v.toFloat(); canvasView.invalidate()
         })
         optionsContent.addView(infoText("Header Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, table.headerBgColor) { c ->
             undoManager.pushSnapshot(canvasView.project)
-            table.headerBgColor = c
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            table.headerBgColor = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
         optionsContent.addView(infoText("Border Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, table.borderColor) { c ->
             undoManager.pushSnapshot(canvasView.project)
-            table.borderColor = c
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            table.borderColor = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
         optionsContent.addView(infoText("Text Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, table.textColor) { c ->
             undoManager.pushSnapshot(canvasView.project)
-            table.textColor = c
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            table.textColor = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
     }
 
@@ -1378,20 +1608,18 @@ class EditorActivity : AppCompatActivity() {
         val inputs = mutableListOf<MutableList<EditText>>()
         for (r in 0 until table.rows) {
             container.addView(sectionTitle(if (table.headerRow && r == 0) "Header Row" else "Row ${r + 1}"))
-            val rowLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
+            val rowLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val rowInputs = mutableListOf<EditText>()
             for (c in 0 until table.cols) {
                 val et = EditText(this).apply {
                     setText(table.cells[r][c])
-                    setTextColor(Color.WHITE)
+                    setTextColor(colorTextPrimary)
                     setHintTextColor(colorTextSecondary)
                     hint = "R${r + 1}C${c + 1}"
-                    textSize = 12f
+                    textSize = 13f
                     isSingleLine = true
-                    setPadding(dp(6), dp(6), dp(6), dp(6))
-                    background = roundRectDrawable(colorSurfaceAlt, Color.parseColor("#2A3B34"), 1, 6f)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 8f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginEnd = dp(4)
                     }
@@ -1403,7 +1631,7 @@ class EditorActivity : AppCompatActivity() {
             container.addView(rowLayout)
         }
         val scroll = ScrollView(this).apply { addView(container) }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = newDialog()
             .setTitle("Edit Table Cells")
             .setView(scroll)
             .setPositiveButton("Apply") { _, _ ->
@@ -1415,6 +1643,7 @@ class EditorActivity : AppCompatActivity() {
                 }
                 canvasView.invalidate()
                 refreshUndoRedoButtons()
+                triggerAutosave()
                 toast("Table updated")
             }
             .setNegativeButton("Cancel", null)
@@ -1422,7 +1651,6 @@ class EditorActivity : AppCompatActivity() {
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
-    // ---------- 3B. STICKERS CATEGORIES ----------
     private fun buildStickerOptionsPanel() {
         val cats = PresetsAndQuotes.stickerCategories
         val catRow = horizontalRow()
@@ -1442,8 +1670,8 @@ class EditorActivity : AppCompatActivity() {
         currentCat.items.forEach { symbol ->
             val btn = TextView(this).apply {
                 text = symbol
-                textSize = 26f
-                setPadding(dp(11), dp(7), dp(11), dp(7))
+                textSize = 28f
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = roundRectDrawable(colorSurfaceAlt, colorEmerald, 1, 12f)
                 setOnClickListener {
                     val layer = StickerLayer(
@@ -1465,15 +1693,14 @@ class EditorActivity : AppCompatActivity() {
         val sticker = canvasView.getSelectedLayer() as? StickerLayer ?: return
         val actRow = horizontalRow().apply { appendLayerOrderActions(this, sticker) }
         optionsContent.addView(wrapHScroll(actRow))
-        optionsContent.addView(sliderRow("Size", sticker.size.toInt(), 48, 360) { v ->
+        optionsContent.addView(sliderRow("Size", sticker.size.toInt(), 48, 360, "px") { v ->
             sticker.size = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Opacity", sticker.opacity, 15, 255) { v ->
-            sticker.opacity = v; canvasView.invalidate()
+        optionsContent.addView(sliderRow("Opacity", (sticker.opacity * 100 / 255), 5, 100, "%") { v ->
+            sticker.opacity = (v * 255 / 100).coerceIn(10, 255); canvasView.invalidate()
         })
     }
 
-    // ---------- 3C. IMPORT IMAGE ----------
     private fun buildImageOptionsPanel() {
         val imgLayer = canvasView.getSelectedLayer() as? ImageLayer
         val row = horizontalRow().apply {
@@ -1483,17 +1710,11 @@ class EditorActivity : AppCompatActivity() {
             if (imgLayer != null) {
                 addView(pillButton("Flip H", if (imgLayer.flipH) colorGold else colorSurfaceAlt, if (imgLayer.flipH) Color.BLACK else colorTextPrimary) {
                     undoManager.pushSnapshot(canvasView.project)
-                    imgLayer.flipH = !imgLayer.flipH
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                    refreshActivePanel()
+                    imgLayer.flipH = !imgLayer.flipH; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                 })
                 addView(pillButton("Flip V", if (imgLayer.flipV) colorGold else colorSurfaceAlt, if (imgLayer.flipV) Color.BLACK else colorTextPrimary) {
                     undoManager.pushSnapshot(canvasView.project)
-                    imgLayer.flipV = !imgLayer.flipV
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                    refreshActivePanel()
+                    imgLayer.flipV = !imgLayer.flipV; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                 })
                 appendLayerOrderActions(this, imgLayer)
             }
@@ -1504,26 +1725,23 @@ class EditorActivity : AppCompatActivity() {
             optionsContent.addView(infoText("Import photos, logos, or transparent PNGs from your gallery."))
             return
         }
-        optionsContent.addView(sliderRow("Opacity", imgLayer.opacity, 15, 255) { v ->
-            imgLayer.opacity = v; canvasView.invalidate()
+        optionsContent.addView(sliderRow("Opacity", (imgLayer.opacity * 100 / 255), 5, 100, "%") { v ->
+            imgLayer.opacity = (v * 255 / 100).coerceIn(10, 255); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Corner Radius", imgLayer.cornerRadius.toInt(), 0, 180) { v ->
+        optionsContent.addView(sliderRow("Corner Radius", imgLayer.cornerRadius.toInt(), 0, 180, "px") { v ->
             imgLayer.cornerRadius = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Border Width", imgLayer.borderWidth.toInt(), 0, 28) { v ->
+        optionsContent.addView(sliderRow("Border Width", imgLayer.borderWidth.toInt(), 0, 28, "px") { v ->
             imgLayer.borderWidth = v.toFloat(); canvasView.invalidate()
         })
         if (imgLayer.borderWidth > 0f) {
-            optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+            optionsContent.addView(colorSwatchRow(PALETTE_COLORS, imgLayer.borderColor) { c ->
                 undoManager.pushSnapshot(canvasView.project)
-                imgLayer.borderColor = c
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
+                imgLayer.borderColor = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
             })
         }
     }
 
-    // ---------- 3D. DRAW TOOL (NORMAL / NEON / BLUR / DASHED / ERASER) ----------
     private fun buildDrawOptionsPanel() {
         val modeRow = horizontalRow().apply {
             BrushMode.values().forEach { mode ->
@@ -1544,7 +1762,7 @@ class EditorActivity : AppCompatActivity() {
                     undoManager.pushSnapshot(canvasView.project)
                     dl.strokes.removeAt(dl.strokes.lastIndex)
                     canvasView.invalidateDrawCache(dl.id)
-                    refreshUndoRedoButtons()
+                    refreshUndoRedoButtons(); triggerAutosave()
                 }
             })
             addView(pillButton("Clear", colorSurfaceAlt, Color.parseColor("#F87171")) {
@@ -1553,33 +1771,32 @@ class EditorActivity : AppCompatActivity() {
                     undoManager.pushSnapshot(canvasView.project)
                     dl.strokes.clear()
                     canvasView.invalidateDrawCache(dl.id)
-                    refreshUndoRedoButtons()
+                    refreshUndoRedoButtons(); triggerAutosave()
                     toast("Drawing cleared")
                 }
             })
         }
         optionsContent.addView(wrapHScroll(modeRow))
 
-        optionsContent.addView(sliderRow("Brush Size", canvasView.brushSize.toInt(), 3, 96) { v ->
+        optionsContent.addView(sliderRow("Brush Size", canvasView.brushSize.toInt(), 3, 96, "px") { v ->
             canvasView.brushSize = v.toFloat()
         })
         if (!canvasView.isEraser) {
             if (canvasView.brushMode == BrushMode.NEON || canvasView.brushMode == BrushMode.BLUR) {
                 val radiusLabel = if (canvasView.brushMode == BrushMode.NEON) "Neon Glow" else "Blur Radius"
-                optionsContent.addView(sliderRow(radiusLabel, canvasView.brushBlurRadius.toInt(), 4, 48) { v ->
+                optionsContent.addView(sliderRow(radiusLabel, canvasView.brushBlurRadius.toInt(), 4, 48, "px") { v ->
                     canvasView.brushBlurRadius = v.toFloat()
                 })
             }
-            optionsContent.addView(sliderRow("Opacity", canvasView.brushAlpha, 25, 255) { v ->
-                canvasView.brushAlpha = v
+            optionsContent.addView(sliderRow("Opacity", (canvasView.brushAlpha * 100 / 255), 10, 100, "%") { v ->
+                canvasView.brushAlpha = (v * 255 / 100).coerceIn(20, 255)
             })
-            optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+            optionsContent.addView(colorSwatchRow(PALETTE_COLORS, canvasView.brushColor) { chosen ->
                 canvasView.brushColor = chosen
             })
         }
     }
 
-    // ---------- 3E. SHAPES (~42 VECTOR SHAPES + STROKE STYLES) ----------
     private fun buildShapeOptionsPanel() {
         val shape = canvasView.getSelectedLayer() as? ShapeLayer
         val topRow = horizontalRow().apply {
@@ -1595,7 +1812,6 @@ class EditorActivity : AppCompatActivity() {
         }
         optionsContent.addView(wrapHScroll(topRow))
 
-        // Quick shape strip (popular shapes)
         val quickRow = horizontalRow()
         listOf(
             ShapeType.RECT, ShapeType.ROUNDED_RECT, ShapeType.CIRCLE, ShapeType.TRIANGLE,
@@ -1605,19 +1821,19 @@ class EditorActivity : AppCompatActivity() {
             val chip = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(6), dp(4), dp(6), dp(4))
-                background = roundRectDrawable(colorSurfaceAlt, Color.parseColor("#2A3B34"), 1, 8f)
-                layoutParams = LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setPadding(dp(7), dp(5), dp(7), dp(5))
+                background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 10f)
+                layoutParams = LinearLayout.LayoutParams(dp(60), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(6)
                 }
                 setOnClickListener { addShapeLayer(type) }
             }
             chip.addView(ShapePreviewView(this, type, colorEmerald, colorGold).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             })
             chip.addView(TextView(this).apply {
                 text = type.label
-                textSize = 9f
+                textSize = 9.5f
                 setTextColor(colorTextSecondary)
                 maxLines = 1
                 gravity = Gravity.CENTER
@@ -1633,46 +1849,38 @@ class EditorActivity : AppCompatActivity() {
 
         optionsContent.addView(switchRow("Fill Shape", shape.fillEnabled) { checked ->
             undoManager.pushSnapshot(canvasView.project)
-            shape.fillEnabled = checked
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
-            refreshActivePanel()
+            shape.fillEnabled = checked; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
         })
         if (shape.fillEnabled) {
-            optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
+            optionsContent.addView(colorSwatchRow(PALETTE_COLORS, shape.fillColor) { chosen ->
                 undoManager.pushSnapshot(canvasView.project)
-                shape.gradientColors = null
-                shape.fillColor = chosen
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
+                shape.gradientColors = null; shape.fillColor = chosen; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
             })
             val gradRow = horizontalRow()
             GRADIENT_PRESETS.forEach { (name, pair) ->
                 gradRow.addView(pillButton(name, colorSurfaceAlt, colorGold) {
                     undoManager.pushSnapshot(canvasView.project)
-                    shape.gradientColors = pair
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
+                    shape.gradientColors = pair.clone(); canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
                 })
             }
             optionsContent.addView(wrapHScroll(gradRow))
         }
 
-        optionsContent.addView(sliderRow("Width", shape.width.toInt(), 60, 1040) { v ->
+        optionsContent.addView(sliderRow("Width", shape.width.toInt(), 60, 1040, "px") { v ->
             shape.width = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Height", shape.height.toInt(), 60, 1040) { v ->
+        optionsContent.addView(sliderRow("Height", shape.height.toInt(), 60, 1040, "px") { v ->
             shape.height = v.toFloat(); canvasView.invalidate()
         })
         if (shape.shapeType == ShapeType.ROUNDED_RECT) {
-            optionsContent.addView(sliderRow("Corner Radius", shape.cornerRadius.toInt(), 0, 180) { v ->
+            optionsContent.addView(sliderRow("Corner Radius", shape.cornerRadius.toInt(), 0, 180, "px") { v ->
                 shape.cornerRadius = v.toFloat(); canvasView.invalidate()
             })
         }
-        optionsContent.addView(sliderRow("Opacity", shape.opacity, 15, 255) { v ->
-            shape.opacity = v; canvasView.invalidate()
+        optionsContent.addView(sliderRow("Opacity", (shape.opacity * 100 / 255), 5, 100, "%") { v ->
+            shape.opacity = (v * 255 / 100).coerceIn(10, 255); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Stroke Width", shape.strokeWidth.toInt(), 0, 32) { v ->
+        optionsContent.addView(sliderRow("Stroke Width", shape.strokeWidth.toInt(), 0, 32, "px") { v ->
             shape.strokeWidth = v.toFloat(); canvasView.invalidate()
         })
         optionsContent.addView(infoText("Stroke Style:"))
@@ -1680,17 +1888,14 @@ class EditorActivity : AppCompatActivity() {
             undoManager.pushSnapshot(canvasView.project)
             shape.strokeStyle = st
             if (shape.strokeWidth <= 0f) shape.strokeWidth = 6f
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
-            refreshActivePanel()
+            canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
         })
         optionsContent.addView(infoText("Stroke Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, shape.strokeColor) { c ->
             undoManager.pushSnapshot(canvasView.project)
             shape.strokeColor = c
             if (shape.strokeWidth <= 0f) shape.strokeWidth = 6f
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
     }
 
@@ -1734,8 +1939,8 @@ class EditorActivity : AppCompatActivity() {
                     val cell = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER
-                        setPadding(dp(4), dp(6), dp(4), dp(6))
-                        background = roundRectDrawable(colorSurfaceAlt, Color.parseColor("#2A3B34"), 1, 10f)
+                        setPadding(dp(4), dp(8), dp(4), dp(8))
+                        background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 10f)
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                             marginEnd = if (c < cols - 1) dp(6) else 0
                         }
@@ -1744,9 +1949,7 @@ class EditorActivity : AppCompatActivity() {
                                 undoManager.pushSnapshot(canvasView.project)
                                 replaceTarget.shapeType = type
                                 replaceTarget.name = type.label
-                                canvasView.invalidate()
-                                refreshUndoRedoButtons()
-                                refreshActivePanel()
+                                canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                             } else {
                                 addShapeLayer(type)
                             }
@@ -1754,7 +1957,7 @@ class EditorActivity : AppCompatActivity() {
                         }
                     }
                     cell.addView(ShapePreviewView(this, type, colorEmerald, colorGold).apply {
-                        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                        layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
                     })
                     cell.addView(TextView(this).apply {
                         text = type.label
@@ -1766,16 +1969,14 @@ class EditorActivity : AppCompatActivity() {
                     })
                     row.addView(cell)
                 } else {
-                    row.addView(View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-                    })
+                    row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
                 }
             }
             root.addView(row)
             i += cols
         }
         val scroll = ScrollView(this).apply { addView(root) }
-        dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        dlg = newDialog()
             .setTitle("Shapes (${shapes.size} Vector Shapes)")
             .setView(scroll)
             .setNegativeButton("Close", null)
@@ -1783,7 +1984,6 @@ class EditorActivity : AppCompatActivity() {
         dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
-    // ---------- 3F. BEZIER TOOL (INTERACTIVE CONTROL POINTS) ----------
     private fun buildBezierOptionsPanel() {
         val bez = canvasView.getSelectedLayer() as? BezierLayer
         val topRow = horizontalRow().apply {
@@ -1806,8 +2006,7 @@ class EditorActivity : AppCompatActivity() {
                 ) {
                     canvasView.isBezierEditMode = !canvasView.isBezierEditMode
                     if (!canvasView.isBezierEditMode) canvasView.isBezierAddPointMode = false
-                    canvasView.invalidate()
-                    refreshActivePanel()
+                    canvasView.invalidate(); refreshActivePanel()
                 })
                 addView(pillButton(
                     if (canvasView.isBezierAddPointMode) "Tap Canvas: ON" else "Tap to Add Pt",
@@ -1816,24 +2015,19 @@ class EditorActivity : AppCompatActivity() {
                 ) {
                     canvasView.isBezierEditMode = true
                     canvasView.isBezierAddPointMode = !canvasView.isBezierAddPointMode
-                    canvasView.invalidate()
-                    refreshActivePanel()
+                    canvasView.invalidate(); refreshActivePanel()
                 })
                 addView(pillButton("+ Point", colorSurfaceAlt, colorTextPrimary) {
                     undoManager.pushSnapshot(canvasView.project)
                     val last = bez.points.lastOrNull() ?: BezierNode(0f, 0f)
                     bez.points.add(BezierNode(last.x + 80f, last.y + (if (bez.points.size % 2 == 0) -70f else 70f)))
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                    refreshActivePanel()
+                    canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                 })
                 addView(pillButton("- Point", colorSurfaceAlt, colorTextPrimary) {
                     if (bez.points.size > 2) {
                         undoManager.pushSnapshot(canvasView.project)
                         bez.points.removeAt(bez.points.lastIndex)
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                        refreshActivePanel()
+                        canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                     }
                 })
                 appendLayerOrderActions(this, bez)
@@ -1849,57 +2043,44 @@ class EditorActivity : AppCompatActivity() {
         optionsContent.addView(infoText("Points: ${bez.points.size} • ${if (canvasView.isBezierEditMode) "Drag gold points on canvas" else "Enable 'Edit Points' to drag nodes"}"))
         optionsContent.addView(switchRow("Smooth Curve", bez.isSmooth) { checked ->
             undoManager.pushSnapshot(canvasView.project)
-            bez.isSmooth = checked
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            bez.isSmooth = checked; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
         optionsContent.addView(switchRow("Close Path", bez.isClosed) { checked ->
             undoManager.pushSnapshot(canvasView.project)
-            bez.isClosed = checked
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            bez.isClosed = checked; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
         optionsContent.addView(switchRow("Fill Area", bez.fillEnabled) { checked ->
             undoManager.pushSnapshot(canvasView.project)
             bez.fillEnabled = checked
             if (checked) bez.isClosed = true
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
-            refreshActivePanel()
+            canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
         })
         if (bez.fillEnabled) {
             optionsContent.addView(infoText("Fill Color:"))
-            optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+            optionsContent.addView(colorSwatchRow(PALETTE_COLORS, bez.fillColor) { c ->
                 undoManager.pushSnapshot(canvasView.project)
                 bez.fillColor = Color.argb(175, Color.red(c), Color.green(c), Color.blue(c))
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
+                canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
             })
         }
-        optionsContent.addView(sliderRow("Stroke Width", bez.strokeWidth.toInt(), 0, 36) { v ->
+        optionsContent.addView(sliderRow("Stroke Width", bez.strokeWidth.toInt(), 0, 36, "px") { v ->
             bez.strokeWidth = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Curve Tension", (bez.tension * 100).toInt(), 10, 80) { v ->
+        optionsContent.addView(sliderRow("Tension", (bez.tension * 100).toInt(), 10, 80, "%") { v ->
             bez.tension = v / 100f; canvasView.invalidate()
         })
         optionsContent.addView(infoText("Stroke Style:"))
         optionsContent.addView(strokeStyleRow(bez.strokeStyle) { st ->
             undoManager.pushSnapshot(canvasView.project)
-            bez.strokeStyle = st
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
-            refreshActivePanel()
+            bez.strokeStyle = st; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
         })
         optionsContent.addView(infoText("Stroke Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, bez.strokeColor) { c ->
             undoManager.pushSnapshot(canvasView.project)
-            bez.strokeColor = c
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            bez.strokeColor = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
     }
 
-    // ---------- 3G. ARROW TOOL ----------
     private fun buildArrowOptionsPanel() {
         val arrow = canvasView.getSelectedLayer() as? ArrowLayer
         val topRow = horizontalRow().apply {
@@ -1929,10 +2110,7 @@ class EditorActivity : AppCompatActivity() {
             val sel = arrow.endHead == style
             endHeadRow.addView(pillButton(style.label, if (sel) colorGold else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
                 undoManager.pushSnapshot(canvasView.project)
-                arrow.endHead = style
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
-                refreshActivePanel()
+                arrow.endHead = style; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
             })
         }
         optionsContent.addView(wrapHScroll(endHeadRow))
@@ -1943,43 +2121,35 @@ class EditorActivity : AppCompatActivity() {
             val sel = arrow.startHead == style
             startHeadRow.addView(pillButton(style.label, if (sel) colorEmerald else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
                 undoManager.pushSnapshot(canvasView.project)
-                arrow.startHead = style
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
-                refreshActivePanel()
+                arrow.startHead = style; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
             })
         }
         optionsContent.addView(wrapHScroll(startHeadRow))
 
-        optionsContent.addView(sliderRow("Length", arrow.length.toInt(), 80, 960) { v ->
+        optionsContent.addView(sliderRow("Length", arrow.length.toInt(), 80, 960, "px") { v ->
             arrow.length = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Line Width", arrow.lineWidth.toInt(), 4, 48) { v ->
+        optionsContent.addView(sliderRow("Line Width", arrow.lineWidth.toInt(), 4, 48, "px") { v ->
             arrow.lineWidth = v.toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Head Size", arrow.headSize.toInt(), 18, 140) { v ->
+        optionsContent.addView(sliderRow("Head Size", arrow.headSize.toInt(), 18, 140, "px") { v ->
             arrow.headSize = v.toFloat(); canvasView.invalidate()
         })
         optionsContent.addView(sliderRow("Curve Bend", (arrow.curveAmount + 240).toInt(), 0, 480) { v ->
             arrow.curveAmount = (v - 240).toFloat(); canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Outline", arrow.outlineWidth.toInt(), 0, 16) { v ->
+        optionsContent.addView(sliderRow("Outline", arrow.outlineWidth.toInt(), 0, 16, "px") { v ->
             arrow.outlineWidth = v.toFloat(); canvasView.invalidate()
         })
         optionsContent.addView(infoText("Stroke Style:"))
         optionsContent.addView(strokeStyleRow(arrow.strokeStyle) { st ->
             undoManager.pushSnapshot(canvasView.project)
-            arrow.strokeStyle = st
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
-            refreshActivePanel()
+            arrow.strokeStyle = st; canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
         })
         optionsContent.addView(infoText("Arrow Color:"))
-        optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { c ->
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, arrow.color) { c ->
             undoManager.pushSnapshot(canvasView.project)
-            arrow.color = c
-            canvasView.invalidate()
-            refreshUndoRedoButtons()
+            arrow.color = c; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
         })
     }
 
@@ -1994,9 +2164,9 @@ class EditorActivity : AppCompatActivity() {
         return wrapHScroll(row)
     }
 
-    // ==================== 4. BACKGROUND & EFFECTS PANEL ====================
+    // ==================== 4. BACKGROUND & STUDIO FX PANEL (PHASE 3 COMPLETE) ====================
     private fun buildBackgroundOptionsPanel() {
-        val tabs = listOf("Color & Gradient", "Image & Size", "Filters")
+        val tabs = listOf("Color", "Blur", "Filters", "Size", "Crop & Rotate", "FX Overlay")
         val tabRow = horizontalRow()
         tabs.forEachIndexed { idx, title ->
             val selected = idx == activeBgSubTab
@@ -2010,89 +2180,146 @@ class EditorActivity : AppCompatActivity() {
         optionsContent.addView(wrapHScroll(tabRow))
 
         when (activeBgSubTab) {
-            0 -> {
-                val actionRow = horizontalRow().apply {
-                    addView(pillButton("Transparent", colorSurfaceAlt, colorGold) {
-                        undoManager.pushSnapshot(canvasView.project)
-                        canvasView.project.background = BackgroundConfig(mode = BackgroundMode.TRANSPARENT)
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                    })
-                }
-                optionsContent.addView(wrapHScroll(actionRow))
-
-                optionsContent.addView(infoText("Solid Color:"))
-                optionsContent.addView(colorSwatchRow(PALETTE_COLORS) { chosen ->
-                    undoManager.pushSnapshot(canvasView.project)
-                    canvasView.project.background = BackgroundConfig(mode = BackgroundMode.SOLID, solidColor = chosen)
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                })
-
-                optionsContent.addView(infoText("Gradient Presets:"))
-                val gradRow = horizontalRow()
-                GRADIENT_PRESETS.forEach { (name, pair) ->
-                    gradRow.addView(pillButton(name, colorSurfaceAlt, colorGold) {
-                        undoManager.pushSnapshot(canvasView.project)
-                        canvasView.project.background = BackgroundConfig(mode = BackgroundMode.GRADIENT, gradientColors = pair, gradientAngle = 135f)
-                        canvasView.invalidate()
-                        refreshUndoRedoButtons()
-                    })
-                }
-                optionsContent.addView(wrapHScroll(gradRow))
-            }
-
-            1 -> {
-                val row = horizontalRow().apply {
-                    addView(pillButton("From Gallery", colorEmerald, Color.BLACK) {
-                        pickBgImageLauncher.launch("image/*")
-                    })
-                }
-                optionsContent.addView(wrapHScroll(row))
-
-                optionsContent.addView(infoText("Canvas Size Presets:"))
-                val sizeRow = horizontalRow()
-                PresetsAndQuotes.canvasPresets.forEach { preset ->
-                    sizeRow.addView(pillButton("${preset.label} (${preset.width}×${preset.height})", colorSurfaceAlt, colorTextPrimary) {
-                        applyCanvasSize(preset.width, preset.height, preset.label)
-                    })
-                }
-                optionsContent.addView(wrapHScroll(sizeRow))
-            }
-
+            0 -> buildBgColorSubPanel()
+            1 -> buildBgBlurSubPanel()
             2 -> buildEffectsOptionsPanel()
+            3 -> buildBgSizeUnitsSubPanel()
+            4 -> buildBgCropRotateSubPanel()
+            5 -> buildBgOverlayFxSubPanel()
+        }
+    }
+
+    private fun buildBgColorSubPanel() {
+        val bg = canvasView.project.background
+        val actionRow = horizontalRow().apply {
+            addView(pillButton(
+                "Transparent",
+                if (bg.mode == BackgroundMode.TRANSPARENT) colorEmerald else colorSurfaceAlt,
+                if (bg.mode == BackgroundMode.TRANSPARENT) Color.BLACK else colorGold
+            ) {
+                undoManager.pushSnapshot(canvasView.project)
+                canvasView.project.background.mode = BackgroundMode.TRANSPARENT
+                canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+            })
+            addView(pillButton("From Gallery", colorEmerald, Color.BLACK) {
+                pickBgImageLauncher.launch("image/*")
+            })
+            if (bg.mode == BackgroundMode.GRADIENT) {
+                addView(pillButton(
+                    if (bg.isRadialGradient) "Radial" else "Linear",
+                    colorGold, Color.BLACK
+                ) {
+                    undoManager.pushSnapshot(canvasView.project)
+                    bg.isRadialGradient = !bg.isRadialGradient
+                    canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+                })
+                addView(pillButton("Color 1", colorSurfaceAlt, colorTextPrimary) {
+                    val cur = bg.gradientColors.getOrElse(0) { colorEmerald }
+                    ColorPickerDialogHelper.show(this@EditorActivity, cur, currentTheme, "Gradient Start Color") { picked ->
+                        undoManager.pushSnapshot(canvasView.project)
+                        val c2 = bg.gradientColors.getOrElse(1) { Color.BLACK }
+                        bg.gradientColors = intArrayOf(picked, c2)
+                        canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); triggerAutosave()
+                    }
+                })
+                addView(pillButton("Color 2", colorSurfaceAlt, colorTextPrimary) {
+                    val cur = bg.gradientColors.getOrElse(1) { Color.BLACK }
+                    ColorPickerDialogHelper.show(this@EditorActivity, cur, currentTheme, "Gradient End Color") { picked ->
+                        undoManager.pushSnapshot(canvasView.project)
+                        val c1 = bg.gradientColors.getOrElse(0) { colorEmerald }
+                        bg.gradientColors = intArrayOf(c1, picked)
+                        canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); triggerAutosave()
+                    }
+                })
+            }
+        }
+        optionsContent.addView(wrapHScroll(actionRow))
+
+        optionsContent.addView(infoText("Solid Color (+ for Custom Hex/RGB):"))
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, bg.solidColor) { chosen ->
+            undoManager.pushSnapshot(canvasView.project)
+            bg.mode = BackgroundMode.SOLID
+            bg.solidColor = chosen
+            canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+        })
+
+        optionsContent.addView(infoText("Studio Gradients:"))
+        val gradRow = horizontalRow()
+        GRADIENT_PRESETS.forEach { (name, pair) ->
+            gradRow.addView(pillButton(name, colorSurfaceAlt, colorGold) {
+                undoManager.pushSnapshot(canvasView.project)
+                bg.mode = BackgroundMode.GRADIENT
+                bg.gradientColors = pair.clone()
+                canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+            })
+        }
+        optionsContent.addView(wrapHScroll(gradRow))
+
+        if (bg.mode == BackgroundMode.GRADIENT && !bg.isRadialGradient) {
+            optionsContent.addView(sliderRow("Grad Angle", bg.gradientAngle.toInt(), 0, 360, "°") { v ->
+                bg.gradientAngle = v.toFloat(); canvasView.invalidateBackgroundCache()
+            })
+        }
+    }
+
+    private fun buildBgBlurSubPanel() {
+        val bg = canvasView.project.background
+        optionsContent.addView(infoText("Background Blur Mode (works on images & gradients):"))
+        val modeRow = horizontalRow()
+        BgBlurMode.values().forEach { mode ->
+            val sel = bg.blurMode == mode
+            modeRow.addView(pillButton(mode.label, if (sel) colorEmerald else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                bg.blurMode = mode
+                if (mode != BgBlurMode.NONE && bg.blurStrength < 10f) bg.blurStrength = 35f
+                canvasView.invalidateBackgroundCache(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+            })
+        }
+        optionsContent.addView(wrapHScroll(modeRow))
+
+        if (bg.blurMode != BgBlurMode.NONE) {
+            optionsContent.addView(sliderRow("Blur Strength", bg.blurStrength.toInt(), 0, 100, "%") { v ->
+                bg.blurStrength = v.toFloat()
+                canvasView.invalidateBackgroundCache()
+            })
+        } else {
+            optionsContent.addView(infoText("Select Gaussian, Motion, Pixelate, or Frosted to blur the background."))
         }
     }
 
     private fun buildEffectsOptionsPanel() {
         val f = canvasView.project.filters
-        val presetRow = horizontalRow().apply {
-            addView(pillButton("Normal", colorSurfaceAlt, colorTextPrimary) {
-                applyFilterPreset(CanvasFilterConfig())
-            })
-            addView(pillButton("Cinematic", colorSurfaceAlt, colorGold) {
-                applyFilterPreset(CanvasFilterConfig(contrast = 1.25f, saturation = 1.2f, vignette = 0.45f))
-            })
-            addView(pillButton("Vintage", colorSurfaceAlt, colorGold) {
-                applyFilterPreset(CanvasFilterConfig(sepia = 0.6f, contrast = 1.1f, vignette = 0.35f))
-            })
-            addView(pillButton("B&W", colorSurfaceAlt, colorGold) {
-                applyFilterPreset(CanvasFilterConfig(grayscale = true, contrast = 1.2f))
-            })
+        val presets = listOf(
+            "Normal" to CanvasFilterConfig(vignette = f.vignette, vignetteColor = f.vignetteColor, noiseAmount = f.noiseAmount, noiseMonochrome = f.noiseMonochrome, stripesOpacity = f.stripesOpacity, stripesSpacing = f.stripesSpacing, stripesWidth = f.stripesWidth, stripesAngle = f.stripesAngle, stripesColor = f.stripesColor),
+            "Cinematic" to f.copy(brightness = -0.04f, contrast = 1.25f, saturation = 1.18f, warmth = 0.15f, sepia = 0f, grayscale = false, vignette = 0.42f),
+            "Vintage" to f.copy(brightness = 0.04f, contrast = 1.08f, saturation = 0.85f, warmth = 0.25f, sepia = 0.55f, grayscale = false, vignette = 0.35f),
+            "B&W" to f.copy(brightness = 0f, contrast = 1.22f, saturation = 0f, warmth = 0f, sepia = 0f, grayscale = true),
+            "Warm Gold" to f.copy(brightness = 0.05f, contrast = 1.12f, saturation = 1.25f, warmth = 0.55f, sepia = 0.18f, grayscale = false),
+            "Cool Cyber" to f.copy(brightness = 0f, contrast = 1.22f, saturation = 1.3f, warmth = -0.55f, sepia = 0f, grayscale = false),
+            "Vivid Pop" to f.copy(brightness = 0.05f, contrast = 1.28f, saturation = 1.55f, warmth = 0.08f, sepia = 0f, grayscale = false),
+            "Matte Fade" to f.copy(brightness = 0.12f, contrast = 0.82f, saturation = 0.78f, warmth = 0.1f, sepia = 0.12f, grayscale = false),
+            "Noir" to f.copy(brightness = -0.08f, contrast = 1.55f, saturation = 0f, warmth = 0f, sepia = 0f, grayscale = true, vignette = 0.58f)
+        )
+        val presetRow = horizontalRow()
+        presets.forEach { (title, cfg) ->
+            presetRow.addView(pillButton(title, colorSurfaceAlt, colorGold) { applyFilterPreset(cfg) })
         }
         optionsContent.addView(wrapHScroll(presetRow))
 
         optionsContent.addView(sliderRow("Brightness", ((f.brightness + 1f) * 50).toInt(), 0, 100) { v ->
             f.brightness = (v / 50f) - 1f; canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Contrast", (f.contrast * 100).toInt(), 40, 200) { v ->
+        optionsContent.addView(sliderRow("Contrast", (f.contrast * 100).toInt(), 40, 200, "%") { v ->
             f.contrast = v / 100f; canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Saturation", (f.saturation * 100).toInt(), 0, 200) { v ->
+        optionsContent.addView(sliderRow("Saturation", (f.saturation * 100).toInt(), 0, 200, "%") { v ->
             f.saturation = v / 100f; canvasView.invalidate()
         })
-        optionsContent.addView(sliderRow("Vignette", (f.vignette * 100).toInt(), 0, 100) { v ->
-            f.vignette = v / 100f; canvasView.invalidate()
+        optionsContent.addView(sliderRow("Warmth", ((f.warmth + 1f) * 50).toInt(), 0, 100) { v ->
+            f.warmth = (v / 50f) - 1f; canvasView.invalidate()
+        })
+        optionsContent.addView(sliderRow("Sepia", (f.sepia * 100).toInt(), 0, 100, "%") { v ->
+            f.sepia = v / 100f; canvasView.invalidate()
         })
     }
 
@@ -2102,20 +2329,491 @@ class EditorActivity : AppCompatActivity() {
         canvasView.invalidate()
         refreshUndoRedoButtons()
         refreshActivePanel()
+        triggerAutosave()
     }
 
-    // ==================== 5. SETTINGS PANEL ====================
-    private fun buildSettingsPanel() {
-        val quickRow = horizontalRow().apply {
-            addView(pillButton("Open Layers", colorEmerald, Color.BLACK) { togglePanel(ActivePanel.LAYERS) })
-            addView(pillButton("Reset Zoom", colorSurfaceAlt, colorGold) { canvasView.resetViewport() })
-            addView(pillButton("Save Project", colorSurfaceAlt, colorTextPrimary) { showSaveToMyProjectsDialog() })
-            addView(pillButton("Export Image", colorSurfaceAlt, colorTextPrimary) { showSaveDialog() })
-        }
-        optionsContent.addView(wrapHScroll(quickRow))
+    private fun buildBgSizeUnitsSubPanel() {
         val p = canvasView.project
-        optionsContent.addView(infoText("Project: ${p.projectName} • Canvas: ${p.width} × ${p.height} px • Layers: ${p.layers.size}"))
-        optionsContent.addView(infoText("Tip: Double-tap any text layer on canvas to edit (supports English, Bengali & custom fonts)."))
+
+        // Units selector: px | in | cm | mm (at 300 DPI)
+        val unitRow = horizontalRow().apply {
+            addView(infoText("Unit: "))
+            SizeUnit.values().forEach { u ->
+                val sel = u == selectedSizeUnit
+                addView(pillButton(u.label, if (sel) colorEmerald else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
+                    selectedSizeUnit = u
+                    refreshActivePanel()
+                })
+            }
+        }
+        optionsContent.addView(wrapHScroll(unitRow))
+
+        fun fmtUnit(px: Int): String =
+            if (selectedSizeUnit == SizeUnit.PX) px.toString()
+            else String.format(Locale.US, "%.2f", px / selectedSizeUnit.pxPerUnit)
+
+        val dimRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val aspectRatio = p.width.toFloat() / p.height.toFloat().coerceAtLeast(1f)
+        var updatingDim = false
+
+        val wInput = EditText(this).apply {
+            setText(fmtUnit(p.width))
+            setTextColor(colorTextPrimary)
+            setHintTextColor(colorTextSecondary)
+            hint = "Width"
+            textSize = 13f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            isSingleLine = true
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        }
+        val hInput = EditText(this).apply {
+            setText(fmtUnit(p.height))
+            setTextColor(colorTextPrimary)
+            setHintTextColor(colorTextSecondary)
+            hint = "Height"
+            textSize = 13f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            isSingleLine = true
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundRectDrawable(colorSurfaceAlt, colorDivider, 1, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        }
+
+        wInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!lockAspectOnResize || updatingDim) return
+                val wVal = s?.toString()?.toFloatOrNull() ?: return
+                updatingDim = true
+                val newH = wVal / aspectRatio
+                hInput.setText(if (selectedSizeUnit == SizeUnit.PX) newH.roundToInt().toString() else String.format(Locale.US, "%.2f", newH))
+                updatingDim = false
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        val applyBtn = pillButton("Apply", colorGold, Color.BLACK) {
+            val wVal = wInput.text.toString().toFloatOrNull()
+            val hVal = hInput.text.toString().toFloatOrNull()
+            if (wVal == null || hVal == null || wVal <= 0f || hVal <= 0f) {
+                toast("Enter valid width and height")
+                return@pillButton
+            }
+            val pxW = (wVal * selectedSizeUnit.pxPerUnit).roundToInt().coerceIn(64, 4096)
+            val pxH = (hVal * selectedSizeUnit.pxPerUnit).roundToInt().coerceIn(64, 4096)
+            applyCanvasSize(pxW, pxH)
+        }
+
+        dimRow.addView(wInput)
+        dimRow.addView(TextView(this).apply { text = "× "; setTextColor(colorTextSecondary); textSize = 14f })
+        dimRow.addView(hInput)
+        dimRow.addView(applyBtn)
+        optionsContent.addView(dimRow)
+
+        optionsContent.addView(switchRow("Lock Aspect Ratio (300 DPI for in/cm/mm)", lockAspectOnResize) { checked ->
+            lockAspectOnResize = checked
+        })
+
+        optionsContent.addView(sectionTitle("Size Presets"))
+        val sizeRow = horizontalRow()
+        PresetsAndQuotes.canvasPresets.forEach { preset ->
+            val sel = p.width == preset.width && p.height == preset.height
+            sizeRow.addView(
+                pillButton("${preset.label} (${preset.width}×${preset.height})", if (sel) colorEmerald else colorSurfaceAlt, if (sel) Color.BLACK else colorTextPrimary) {
+                    applyCanvasSize(preset.width, preset.height, preset.label)
+                }
+            )
+        }
+        optionsContent.addView(wrapHScroll(sizeRow))
+    }
+
+    private fun buildBgCropRotateSubPanel() {
+        optionsContent.addView(sectionTitle("Crop Canvas"))
+        val cropRow = horizontalRow().apply {
+            addView(pillButton("Custom Crop...", colorGold, Color.BLACK) { showCustomCropDialog() })
+            listOf(
+                "1:1" to (1f to 1f),
+                "16:9" to (16f to 9f),
+                "4:5" to (4f to 5f),
+                "3:4" to (3f to 4f),
+                "4:3" to (4f to 3f),
+                "3:2" to (3f to 2f)
+            ).forEach { (lbl, ratio) ->
+                addView(pillButton("Crop $lbl", colorSurfaceAlt, colorTextPrimary) {
+                    undoManager.pushSnapshot(canvasView.project)
+                    CanvasTransformHelper.cropToAspectRatio(canvasView.project, ratio.first, ratio.second)
+                    canvasView.invalidateDrawCache()
+                    canvasView.invalidateBackgroundCache()
+                    canvasView.resetViewport()
+                    updateTitleBar(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+                    toast("Cropped canvas to $lbl (${canvasView.project.width}×${canvasView.project.height})")
+                })
+            }
+        }
+        optionsContent.addView(wrapHScroll(cropRow))
+
+        optionsContent.addView(sectionTitle("Rotate & Flip Canvas"))
+        val rotRow = horizontalRow().apply {
+            addView(pillButton("↻ Rotate 90° CW", colorEmerald, Color.BLACK) {
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.rotateCanvas90(canvasView.project, clockwise = true)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache(); canvasView.resetViewport()
+                updateTitleBar(); refreshUndoRedoButtons(); triggerAutosave()
+                toast("Rotated 90° clockwise")
+            })
+            addView(pillButton("↺ Rotate 90° CCW", colorSurfaceAlt, colorGold) {
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.rotateCanvas90(canvasView.project, clockwise = false)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache(); canvasView.resetViewport()
+                updateTitleBar(); refreshUndoRedoButtons(); triggerAutosave()
+                toast("Rotated 90° counter-clockwise")
+            })
+            addView(pillButton("Rotate 180°", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.rotateCanvas180(canvasView.project)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache()
+                refreshUndoRedoButtons(); triggerAutosave()
+                toast("Rotated 180°")
+            })
+            addView(pillButton("Flip H", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.flipCanvasHorizontal(canvasView.project)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache()
+                refreshUndoRedoButtons(); triggerAutosave()
+                toast("Flipped canvas horizontally")
+            })
+            addView(pillButton("Flip V", colorSurfaceAlt, colorTextPrimary) {
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.flipCanvasVertical(canvasView.project)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache()
+                refreshUndoRedoButtons(); triggerAutosave()
+                toast("Flipped canvas vertically")
+            })
+        }
+        optionsContent.addView(wrapHScroll(rotRow))
+    }
+
+    private fun showCustomCropDialog() {
+        val p = canvasView.project
+        var trimL = 0
+        var trimR = 0
+        var trimT = 0
+        var trimB = 0
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(colorBgDark)
+        }
+        val previewTv = TextView(this).apply {
+            textSize = 13f
+            setTextColor(colorGold)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }
+        fun updatePreview() {
+            val lPx = (p.width * trimL / 100f).roundToInt()
+            val rPx = (p.width * (100 - trimR) / 100f).roundToInt()
+            val tPx = (p.height * trimT / 100f).roundToInt()
+            val bPx = (p.height * (100 - trimB) / 100f).roundToInt()
+            val nw = (rPx - lPx).coerceAtLeast(64)
+            val nh = (bPx - tPx).coerceAtLeast(64)
+            previewTv.text = "Result Size: $nw × $nh px (from ${p.width} × ${p.height})"
+        }
+        updatePreview()
+        root.addView(previewTv)
+        root.addView(sliderRow("Trim Left", 0, 0, 40, "%") { trimL = it; updatePreview() })
+        root.addView(sliderRow("Trim Right", 0, 0, 40, "%") { trimR = it; updatePreview() })
+        root.addView(sliderRow("Trim Top", 0, 0, 40, "%") { trimT = it; updatePreview() })
+        root.addView(sliderRow("Trim Bottom", 0, 0, 40, "%") { trimB = it; updatePreview() })
+
+        newDialog()
+            .setTitle("Custom Crop Canvas")
+            .setView(root)
+            .setPositiveButton("Crop") { _, _ ->
+                val lPx = (p.width * trimL / 100f).roundToInt()
+                val rPx = (p.width * (100 - trimR) / 100f).roundToInt()
+                val tPx = (p.height * trimT / 100f).roundToInt()
+                val bPx = (p.height * (100 - trimB) / 100f).roundToInt()
+                undoManager.pushSnapshot(canvasView.project)
+                CanvasTransformHelper.cropCanvas(canvasView.project, lPx, tPx, rPx, bPx)
+                canvasView.invalidateDrawCache(); canvasView.invalidateBackgroundCache(); canvasView.resetViewport()
+                updateTitleBar(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+                toast("Cropped to ${canvasView.project.width}×${canvasView.project.height}")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun buildBgOverlayFxSubPanel() {
+        val f = canvasView.project.filters
+
+        // 1. Vignette
+        optionsContent.addView(sectionTitle("Vignette"))
+        optionsContent.addView(sliderRow("Vignette", (f.vignette * 100).toInt(), 0, 100, "%") { v ->
+            f.vignette = v / 100f; canvasView.invalidate()
+        })
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, f.vignetteColor) { c ->
+            undoManager.pushSnapshot(canvasView.project)
+            f.vignetteColor = c
+            if (f.vignette < 0.05f) f.vignette = 0.4f
+            canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+        })
+
+        // 2. Noise (Film Grain)
+        optionsContent.addView(sectionTitle("Noise (Film Grain)"))
+        optionsContent.addView(sliderRow("Noise", (f.noiseAmount * 100).toInt(), 0, 100, "%") { v ->
+            f.noiseAmount = v / 100f; canvasView.invalidate()
+        })
+        optionsContent.addView(switchRow("Monochrome Grain", f.noiseMonochrome) { checked ->
+            undoManager.pushSnapshot(canvasView.project)
+            f.noiseMonochrome = checked; canvasView.invalidate(); refreshUndoRedoButtons(); triggerAutosave()
+        })
+
+        // 3. Stripes
+        optionsContent.addView(sectionTitle("Stripes Overlay"))
+        optionsContent.addView(sliderRow("Opacity", (f.stripesOpacity * 100).toInt(), 0, 100, "%") { v ->
+            f.stripesOpacity = v / 100f; canvasView.invalidate()
+        })
+        optionsContent.addView(sliderRow("Spacing", f.stripesSpacing.toInt(), 12, 120, "px") { v ->
+            f.stripesSpacing = v.toFloat(); canvasView.invalidate()
+        })
+        optionsContent.addView(sliderRow("Stripe Width", f.stripesWidth.toInt(), 2, 40, "px") { v ->
+            f.stripesWidth = v.toFloat(); canvasView.invalidate()
+        })
+        optionsContent.addView(sliderRow("Angle", f.stripesAngle.toInt(), 0, 180, "°") { v ->
+            f.stripesAngle = v.toFloat(); canvasView.invalidate()
+        })
+        optionsContent.addView(colorSwatchRow(PALETTE_COLORS, f.stripesColor) { c ->
+            undoManager.pushSnapshot(canvasView.project)
+            f.stripesColor = c
+            if (f.stripesOpacity < 0.05f) f.stripesOpacity = 0.25f
+            canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
+        })
+    }
+
+    // ==================== 5. SETTINGS PANEL (PHASE 3 COMPLETE) ====================
+    private fun buildSettingsPanel() {
+        val tabs = listOf("Themes", "Smart Guides", "Resources", "Notes")
+        val tabRow = horizontalRow()
+        tabs.forEachIndexed { idx, title ->
+            val selected = idx == activeSettingsSubTab
+            tabRow.addView(
+                pillButton(title, if (selected) colorGold else colorSurfaceAlt, if (selected) Color.BLACK else colorTextPrimary) {
+                    activeSettingsSubTab = idx
+                    refreshActivePanel()
+                }
+            )
+        }
+        optionsContent.addView(wrapHScroll(tabRow))
+
+        when (activeSettingsSubTab) {
+            0 -> buildSettingsThemesPanel()
+            1 -> buildSettingsSmartGuidesPanel()
+            2 -> buildSettingsResourcesPanel()
+            3 -> buildSettingsNotesPanel()
+        }
+    }
+
+    private fun buildSettingsThemesPanel() {
+        optionsContent.addView(infoText("Choose Studio Theme (applies immediately):"))
+        val themeRow = horizontalRow()
+        AppThemes.all.forEach { theme ->
+            val isCurrent = theme.id == currentTheme.id
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = roundRectDrawable(
+                    theme.surface,
+                    if (isCurrent) theme.accentPrimary else theme.divider,
+                    if (isCurrent) 2 else 1,
+                    12f
+                )
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    currentTheme = theme
+                    EditorPrefs.setThemeId(this@EditorActivity, theme.id)
+                    applyThemeToChrome()
+                    toast("Theme applied: ${theme.name}")
+                }
+            }
+
+            val dotsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(6))
+            }
+            listOf(theme.bgDark, theme.accentPrimary, theme.accentSecondary).forEach { col ->
+                dotsRow.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(4) }
+                    background = circleDrawable(col, theme.divider, 1)
+                })
+            }
+            val lbl = TextView(this).apply {
+                text = if (isCurrent) "✓ ${theme.name}" else theme.name
+                textSize = 12f
+                setTextColor(theme.textPrimary)
+            }
+            card.addView(dotsRow)
+            card.addView(lbl)
+            themeRow.addView(card)
+        }
+        optionsContent.addView(wrapHScroll(themeRow))
+    }
+
+    private fun buildSettingsSmartGuidesPanel() {
+        optionsContent.addView(switchRow("Smart Snap Guides (center, edges, layers)", canvasView.smartGuidesEnabled) { checked ->
+            canvasView.smartGuidesEnabled = checked
+            EditorPrefs.setSmartGuidesEnabled(this, checked)
+            toast(if (checked) "Smart Guides ON" else "Smart Guides OFF")
+        })
+        optionsContent.addView(switchRow("Show Grid Overlay", canvasView.showGrid) { checked ->
+            canvasView.showGrid = checked
+            EditorPrefs.setShowGrid(this, checked)
+            updateTopBarIndicators()
+            refreshActivePanel()
+        })
+        if (canvasView.showGrid) {
+            optionsContent.addView(sliderRow("Grid Lines", canvasView.gridDivisions, 2, 12) { v ->
+                canvasView.gridDivisions = v
+                EditorPrefs.setGridDivisions(this, v)
+            })
+        }
+        optionsContent.addView(switchRow("Auto-Save Recovery Snapshot", EditorPrefs.isAutoSaveEnabled(this)) { checked ->
+            EditorPrefs.setAutoSaveEnabled(this, checked)
+            if (checked) ProjectStorage.saveAutosave(this, canvasView.project)
+            toast(if (checked) "Auto-save enabled" else "Auto-save disabled")
+        })
+        val utilRow = horizontalRow().apply {
+            addView(pillButton("Save Recovery Now", colorEmerald, Color.BLACK) {
+                val ok = ProjectStorage.saveAutosave(this@EditorActivity, canvasView.project)
+                toast(if (ok) "Recovery snapshot saved" else "Failed to save snapshot")
+            })
+            addView(pillButton("Reset Zoom", colorSurfaceAlt, colorGold) { canvasView.resetViewport() })
+            addView(pillButton("Fullscreen", colorSurfaceAlt, colorTextPrimary) { setFullscreenMode(true) })
+        }
+        optionsContent.addView(wrapHScroll(utilRow))
+    }
+
+    private fun buildSettingsResourcesPanel() {
+        val projectsCount = ProjectRepository.listProjects(this).size
+        val fonts = getImportedFonts()
+        val stylesCount = TextStyleStore.listStyles(this).size
+        val imagesDir = File(filesDir, "images")
+        val imageFiles = imagesDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val totalKb = (
+            (File(filesDir, "mylab_projects").walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+                (File(filesDir, "fonts").walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+                (imagesDir.walkTopDown().filter { it.isFile }.sumOf { it.length() })
+            ) / 1024L
+
+        optionsContent.addView(infoText("Projects: $projectsCount • Fonts: ${fonts.size} • Saved Styles: $stylesCount • Images: ${imageFiles.size} • Disk: ${totalKb} KB"))
+
+        val resRow = horizontalRow().apply {
+            addView(pillButton("+ Import Font", colorEmerald, Color.BLACK) { launchFontImport() })
+            addView(pillButton("+ Import Image", colorSurfaceAlt, colorGold) { pickImageLauncher.launch("image/*") })
+            addView(pillButton("Manage Fonts", colorSurfaceAlt, colorTextPrimary) { showManageFontsDialog() })
+            addView(pillButton("Clean Unused Images", colorSurfaceAlt, Color.parseColor("#F87171")) {
+                val removed = cleanUnusedCachedImages()
+                toast(if (removed > 0) "Cleaned $removed unused image(s)" else "No unused images found")
+                refreshActivePanel()
+            })
+        }
+        optionsContent.addView(wrapHScroll(resRow))
+    }
+
+    private fun showManageFontsDialog() {
+        val fonts = getImportedFonts()
+        if (fonts.isEmpty()) {
+            newDialog()
+                .setTitle("Imported Fonts")
+                .setMessage("No custom fonts imported yet. Tap 'Import Font' to add .ttf or .otf fonts (including Bengali fonts!).")
+                .setPositiveButton("Import Font") { _, _ -> launchFontImport() }
+                .setNegativeButton("Close", null)
+                .show()
+            return
+        }
+        val names = fonts.map { "${it.nameWithoutExtension} (${(it.length() / 1024).coerceAtLeast(1)} KB)" }.toTypedArray()
+        newDialog()
+            .setTitle("Imported Fonts (Tap to Delete)")
+            .setItems(names) { _, which -> confirmDeleteImportedFont(fonts[which]) }
+            .setPositiveButton("Import More") { _, _ -> launchFontImport() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun cleanUnusedCachedImages(): Int {
+        val imagesDir = File(filesDir, "images")
+        val allImgs = imagesDir.listFiles()?.filter { it.isFile } ?: return 0
+        val referenced = HashSet<String>()
+
+        fun collectRefs(proj: PainterProject) {
+            proj.background.imagePath?.let { referenced.add(it) }
+            proj.layers.filterIsInstance<ImageLayer>().forEach { referenced.add(it.imagePath) }
+        }
+        collectRefs(canvasView.project)
+        ProjectRepository.listProjects(this).forEach { meta ->
+            ProjectRepository.loadProject(this, meta.id)?.second?.let { collectRefs(it) }
+        }
+        ProjectStorage.loadAutosave(this)?.second?.let { collectRefs(it) }
+
+        var removed = 0
+        for (f in allImgs) {
+            if (f.absolutePath !in referenced && f.delete()) removed++
+        }
+        return removed
+    }
+
+    private fun buildSettingsNotesPanel() {
+        val projNote = canvasView.project.notes
+        val globalNote = EditorPrefs.getGlobalNotes(this)
+
+        val row = horizontalRow().apply {
+            addView(pillButton("Edit Project Notes", colorEmerald, Color.BLACK) { showNotesEditorDialog(isGlobal = false) })
+            addView(pillButton("Global Scratchpad", colorGold, Color.BLACK) { showNotesEditorDialog(isGlobal = true) })
+        }
+        optionsContent.addView(wrapHScroll(row))
+        optionsContent.addView(infoText("Project Notes: ${if (projNote.isBlank()) "(empty)" else projNote.take(80)}"))
+        optionsContent.addView(infoText("Global Scratchpad: ${if (globalNote.isBlank()) "(empty)" else globalNote.take(80)}"))
+    }
+
+    private fun showNotesEditorDialog(isGlobal: Boolean) {
+        val input = EditText(this).apply {
+            setText(if (isGlobal) EditorPrefs.getGlobalNotes(this@EditorActivity) else canvasView.project.notes)
+            setTextColor(colorTextPrimary)
+            setHintTextColor(colorTextSecondary)
+            hint = "Write design notes, hex codes, Bengali/English copy, or client briefs..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        newDialog()
+            .setTitle(if (isGlobal) "Global Scratchpad" else "Project Notes — ${canvasView.project.projectName}")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val txt = input.text.toString()
+                if (isGlobal) {
+                    EditorPrefs.setGlobalNotes(this, txt)
+                    toast("Global scratchpad saved")
+                } else {
+                    canvasView.project.notes = txt
+                    triggerAutosave()
+                    toast("Project notes saved")
+                }
+                if (activePanel == ActivePanel.SETTINGS) refreshActivePanel()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ==================== 6. LAYERS PANEL ====================
@@ -2134,9 +2832,9 @@ class EditorActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = roundRectDrawable(
-                    if (selected) Color.parseColor("#18362B") else colorSurfaceAlt,
-                    if (selected) colorEmerald else Color.parseColor("#2A3631"),
-                    1, 10f
+                    if (selected) colorSelectedCard else colorSurfaceAlt,
+                    if (selected) colorEmerald else colorDivider,
+                    1, 12f
                 )
                 setOnClickListener {
                     canvasView.selectedLayerId = layer.id
@@ -2160,7 +2858,7 @@ class EditorActivity : AppCompatActivity() {
             val title = TextView(this).apply {
                 text = labelPrefix
                 setTextColor(if (selected) colorGold else colorTextPrimary)
-                textSize = 13f
+                textSize = 13.5f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             topLine.addView(title)
@@ -2168,52 +2866,40 @@ class EditorActivity : AppCompatActivity() {
             topLine.addView(smallActionBtn("▲") {
                 if (idx < layers.lastIndex) {
                     undoManager.pushSnapshot(canvasView.project)
-                    layers.removeAt(idx)
-                    layers.add(idx + 1, layer)
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                    refreshActivePanel()
+                    layers.removeAt(idx); layers.add(idx + 1, layer)
+                    canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                 }
             })
             topLine.addView(smallActionBtn("▼") {
                 if (idx > 0) {
                     undoManager.pushSnapshot(canvasView.project)
-                    layers.removeAt(idx)
-                    layers.add(idx - 1, layer)
-                    canvasView.invalidate()
-                    refreshUndoRedoButtons()
-                    refreshActivePanel()
+                    layers.removeAt(idx); layers.add(idx - 1, layer)
+                    canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
                 }
             })
             topLine.addView(smallActionBtn(if (layer.isLocked) "🔒" else "🔓") {
                 undoManager.pushSnapshot(canvasView.project)
                 layer.isLocked = !layer.isLocked
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
-                refreshActivePanel()
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
             })
             topLine.addView(smallActionBtn(if (layer.isVisible) "👁" else "🚫") {
                 undoManager.pushSnapshot(canvasView.project)
                 layer.isVisible = !layer.isVisible
-                canvasView.invalidate()
-                refreshUndoRedoButtons()
-                refreshActivePanel()
+                canvasView.invalidate(); refreshUndoRedoButtons(); refreshActivePanel(); triggerAutosave()
             })
-            topLine.addView(smallActionBtn("🗑") {
-                deleteLayer(layer)
-            })
+            topLine.addView(smallActionBtn("🗑") { deleteLayer(layer) })
 
             card.addView(topLine)
             if (selected) {
-                card.addView(sliderRow("Opacity", layer.opacity, 10, 255) { v ->
-                    layer.opacity = v; canvasView.invalidate()
+                card.addView(sliderRow("Opacity", (layer.opacity * 100 / 255), 5, 100, "%") { v ->
+                    layer.opacity = (v * 255 / 100).coerceIn(10, 255); canvasView.invalidate()
                 })
             }
             optionsContent.addView(card, lp)
         }
     }
 
-    // ==================== DIALOGS & IMPORT/EXPORT ====================
+    // ==================== MAIN MENU & DIALOGS (PHASE 3 COMPLETE) ====================
     private fun showMainMenu() {
         val items = arrayOf(
             "My Projects",
@@ -2221,10 +2907,15 @@ class EditorActivity : AppCompatActivity() {
             "Templates",
             "Quotes",
             "Open Project JSON",
-            "Reset Zoom"
+            if (isFullscreen) "Exit Fullscreen" else "Fullscreen",
+            "Recover Autosave",
+            "Align & Precision Nudge",
+            "Reset Zoom",
+            "About MyLab",
+            "Exit"
         )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("MyLab Menu")
+        newDialog()
+            .setTitle("MyLab Studio Menu")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> showAllProjectsDialog()
@@ -2232,16 +2923,87 @@ class EditorActivity : AppCompatActivity() {
                     2 -> showTemplatesDialog()
                     3 -> showQuotesDialog()
                     4 -> openProjectLauncher.launch(arrayOf("application/json", "*/*"))
-                    5 -> canvasView.resetViewport()
+                    5 -> setFullscreenMode(!isFullscreen)
+                    6 -> showRecoverAutosaveDialog()
+                    7 -> showAlignAndNudgeDialog()
+                    8 -> canvasView.resetViewport()
+                    9 -> showAboutDialog()
+                    10 -> showExitDialog()
                 }
             }
+            .show()
+    }
+
+    private fun showRecoverAutosaveDialog() {
+        val data = ProjectStorage.loadAutosave(this)
+        if (data == null) {
+            newDialog()
+                .setTitle("Recover Autosave")
+                .setMessage("No autosave snapshot found yet. Auto-save automatically stores your latest edits when enabled in Settings.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val (timestamp, recovered) = data
+        val fmt = SimpleDateFormat("MMM d, yyyy • HH:mm:ss", Locale.US)
+        newDialog()
+            .setTitle("Recover Autosave")
+            .setMessage("Restore \"${recovered.projectName}\" (${recovered.width}×${recovered.height}, ${recovered.layers.size} layers)\nSaved: ${fmt.format(Date(timestamp))}?")
+            .setPositiveButton("Recover") { _, _ ->
+                undoManager.pushSnapshot(canvasView.project)
+                canvasView.project = recovered
+                canvasView.selectedLayerId = recovered.layers.lastOrNull()?.id
+                canvasView.resetViewport()
+                updateTitleBar()
+                updateTopBarIndicators()
+                refreshUndoRedoButtons()
+                refreshActivePanel()
+                toast("Autosave recovered!")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAboutDialog() {
+        val info = """
+            MyLab Studio v1.0.0
+
+            Lightweight, high-performance mobile graphics & typography studio.
+
+            Highlights:
+            • Full English UI with complete Bengali & Unicode text input + custom .ttf/.otf font import
+            • My Projects manager with search, thumbnails, duplicate & presets
+            • 42 procedural vector shapes + 5 stroke styles
+            • Interactive Bezier curves, Tables, customizable curved Arrows, 8 Sticker categories, Neon & Blur brushes
+            • Background Blur modes, 9 Studio Filters, Vignette, Film Noise, Stripes, Crop & Rotate, Size Units (px/in/cm/mm)
+            • 5 Studio Themes, Smart Snap Guides, Grid, Precision Nudge, Notes & Auto-Save Recovery
+        """.trimIndent()
+        newDialog()
+            .setTitle("About MyLab")
+            .setMessage(info)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun showExitDialog() {
+        newDialog()
+            .setTitle("Exit MyLab")
+            .setMessage("Do you want to save your project before exiting?")
+            .setPositiveButton("Save & Exit") { _, _ ->
+                showSaveToMyProjectsDialog { finish() }
+            }
+            .setNeutralButton("Exit") { _, _ ->
+                triggerAutosave()
+                finish()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showTemplatesDialog() {
         val templates = PresetsAndQuotes.templates
         val names = templates.map { it.title }.toTypedArray()
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Choose Template")
             .setItems(names) { _, which ->
                 val proj = templates[which].builder()
@@ -2250,15 +3012,17 @@ class EditorActivity : AppCompatActivity() {
                 canvasView.resetViewport()
                 undoManager.pushSnapshot(proj)
                 updateTitleBar()
+                updateTopBarIndicators()
                 refreshUndoRedoButtons()
                 refreshActivePanel()
+                triggerAutosave()
             }
             .show()
     }
 
     private fun showQuotesDialog() {
         val quotes = PresetsAndQuotes.quotes
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Select Quote")
             .setItems(quotes.toTypedArray()) { _, which ->
                 addNewTextLayer(quotes[which], size = 54f)
@@ -2274,7 +3038,7 @@ class EditorActivity : AppCompatActivity() {
             "Export JPG Image (High Quality)",
             "Export Project JSON File"
         )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Save / Export")
             .setItems(options) { _, which ->
                 when (which) {
@@ -2308,7 +3072,7 @@ class EditorActivity : AppCompatActivity() {
         }
         val input = EditText(this).apply {
             setText(layer.text)
-            setTextColor(Color.WHITE)
+            setTextColor(colorTextPrimary)
             setHintTextColor(colorTextSecondary)
             hint = "Enter text (English, Bengali, Unicode...)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -2331,7 +3095,7 @@ class EditorActivity : AppCompatActivity() {
         wrap.addView(input)
         wrap.addView(wrapHScroll(helperRow))
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        newDialog()
             .setTitle("Edit Text")
             .setView(wrap)
             .setPositiveButton("OK") { _, _ ->
@@ -2364,6 +3128,7 @@ class EditorActivity : AppCompatActivity() {
         canvasView.invalidate()
         refreshUndoRedoButtons()
         refreshActivePanel()
+        triggerAutosave()
     }
 
     private fun importImageAsLayer(uri: Uri) {
@@ -2395,12 +3160,12 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         undoManager.pushSnapshot(canvasView.project)
-        canvasView.project.background = BackgroundConfig(
-            mode = BackgroundMode.IMAGE,
-            imagePath = copied.absolutePath
-        )
-        canvasView.invalidate()
+        canvasView.project.background.mode = BackgroundMode.IMAGE
+        canvasView.project.background.imagePath = copied.absolutePath
+        canvasView.invalidateBackgroundCache()
         refreshUndoRedoButtons()
+        refreshActivePanel()
+        triggerAutosave()
     }
 
     private fun importCustomFont(uri: Uri) {
@@ -2429,8 +3194,10 @@ class EditorActivity : AppCompatActivity() {
             canvasView.resetViewport()
             undoManager.reset(loaded)
             updateTitleBar()
+            updateTopBarIndicators()
             refreshUndoRedoButtons()
             refreshActivePanel()
+            triggerAutosave()
             toast("Project loaded")
         } else {
             toast("Could not read project JSON")
@@ -2454,7 +3221,10 @@ class EditorActivity : AppCompatActivity() {
         if (pushUndo) undoManager.pushSnapshot(canvasView.project)
         layer.block()
         canvasView.invalidate()
-        if (pushUndo) refreshUndoRedoButtons()
+        if (pushUndo) {
+            refreshUndoRedoButtons()
+            triggerAutosave()
+        }
     }
 
     private fun refreshUndoRedoButtons() {
@@ -2464,7 +3234,7 @@ class EditorActivity : AppCompatActivity() {
         btnRedo.isEnabled = undoManager.canRedo()
     }
 
-    // ==================== COMPACT UI BUILDER HELPERS ====================
+    // ==================== MOBILE-FRIENDLY UI BUILDER HELPERS ====================
     private fun horizontalRow() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -2478,17 +3248,19 @@ class EditorActivity : AppCompatActivity() {
 
     private fun sectionTitle(text: String) = TextView(this).apply {
         this.text = text
-        textSize = 11.5f
+        textSize = 12f
         setTextColor(colorGold)
-        setPadding(0, dp(6), 0, dp(2))
+        setPadding(0, dp(6), 0, dp(3))
     }
 
     private fun pillButton(text: String, bg: Int, fg: Int, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
-        textSize = 12f
+        textSize = 12.5f
         setTextColor(fg)
-        setPadding(dp(12), dp(7), dp(12), dp(7))
-        background = roundRectDrawable(bg, Color.parseColor("#2A3B34"), 1, 18f)
+        gravity = Gravity.CENTER
+        minHeight = dp(38)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = roundRectDrawable(bg, colorDivider, 1, 20f)
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.marginEnd = dp(8)
         layoutParams = lp
@@ -2497,9 +3269,9 @@ class EditorActivity : AppCompatActivity() {
 
     private fun smallActionBtn(text: String, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
-        textSize = 13f
+        textSize = 15f
         setTextColor(colorTextPrimary)
-        setPadding(dp(7), dp(4), dp(7), dp(4))
+        setPadding(dp(9), dp(6), dp(9), dp(6))
         setOnClickListener { onClick() }
     }
 
@@ -2510,17 +3282,31 @@ class EditorActivity : AppCompatActivity() {
         setPadding(0, dp(4), 0, dp(4))
     }
 
-    private fun sliderRow(label: String, current: Int, min: Int, max: Int, onChange: (Int) -> Unit): View {
+    private fun sliderRow(
+        label: String,
+        current: Int,
+        min: Int,
+        max: Int,
+        unit: String = "",
+        onChange: (Int) -> Unit
+    ): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(5), 0, dp(5))
         }
         val tv = TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = 12.5f
             setTextColor(colorTextPrimary)
-            layoutParams = LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(102), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val valTv = TextView(this).apply {
+            text = "$current$unit"
+            textSize = 11.5f
+            gravity = Gravity.END
+            setTextColor(colorGold)
+            layoutParams = LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val sb = SeekBar(this).apply {
             this.max = max - min
@@ -2528,18 +3314,22 @@ class EditorActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) onChange(min + progress)
+                    val value = min + progress
+                    valTv.text = "$value$unit"
+                    if (fromUser) onChange(value)
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
                     undoManager.pushSnapshot(canvasView.project)
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     refreshUndoRedoButtons()
+                    triggerAutosave()
                 }
             })
         }
         row.addView(tv)
         row.addView(sb)
+        row.addView(valTv)
         return row
     }
 
@@ -2547,6 +3337,7 @@ class EditorActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(42)
             setPadding(0, dp(4), 0, dp(4))
         }
         val tv = TextView(this).apply {
@@ -2564,12 +3355,32 @@ class EditorActivity : AppCompatActivity() {
         return row
     }
 
-    private fun colorSwatchRow(colors: IntArray, onPick: (Int) -> Unit): View {
+    private fun colorSwatchRow(
+        colors: IntArray,
+        currentColor: Int = Color.WHITE,
+        onPick: (Int) -> Unit
+    ): View {
         val row = horizontalRow()
+        // Custom RGB/Hex Color Picker button (+)
+        val customBtn = TextView(this).apply {
+            text = "+"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(colorGold)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) }
+            background = circleDrawable(colorSurfaceAlt, colorGold, 2)
+            setOnClickListener {
+                ColorPickerDialogHelper.show(this@EditorActivity, currentColor, currentTheme) { picked ->
+                    onPick(picked)
+                }
+            }
+        }
+        row.addView(customBtn)
+
         colors.forEach { c ->
             val v = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(8) }
-                background = circleDrawable(c, Color.parseColor("#4B5563"), 1)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) }
+                background = circleDrawable(c, colorDivider, 1)
                 setOnClickListener { onPick(c) }
             }
             row.addView(v)
@@ -2587,7 +3398,7 @@ class EditorActivity : AppCompatActivity() {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dp(radiusDp.toInt()).toFloat()
         setColor(fill)
-        setStroke(dp(strokeDp), stroke)
+        if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -2604,6 +3415,8 @@ class EditorActivity : AppCompatActivity() {
             Color.parseColor("#8B5CF6"),
             Color.parseColor("#EC4899"),
             Color.parseColor("#06B6D4"),
+            Color.parseColor("#FDE68A"),
+            Color.parseColor("#1E293B"),
             Color.parseColor("#064E3B")
         )
 
@@ -2612,7 +3425,10 @@ class EditorActivity : AppCompatActivity() {
             "Royal Gold" to intArrayOf(Color.parseColor("#FDE68A"), Color.parseColor("#D97706")),
             "Midnight Blue" to intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#1E3A8A")),
             "Sunset" to intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#DB2777")),
-            "Deep Forest" to intArrayOf(Color.parseColor("#064E3B"), Color.parseColor("#047857"))
+            "Aurora" to intArrayOf(Color.parseColor("#06B6D4"), Color.parseColor("#8B5CF6")),
+            "Crimson Night" to intArrayOf(Color.parseColor("#991B1B"), Color.parseColor("#111827")),
+            "Deep Forest" to intArrayOf(Color.parseColor("#064E3B"), Color.parseColor("#047857")),
+            "Clean Ice" to intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#38BDF8"))
         )
     }
 }

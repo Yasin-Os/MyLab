@@ -38,7 +38,11 @@ object PresetsAndQuotes {
         CanvasPreset("3:4", "Portrait", 900, 1200),
         CanvasPreset("4:3", "Standard", 1200, 900),
         CanvasPreset("4:5", "Social Post", 1080, 1350),
-        CanvasPreset("9:16", "Story / Reel", 1080, 1920)
+        CanvasPreset("9:16", "Story / Reel", 1080, 1920),
+        CanvasPreset("YT Banner", "2560×1440", 2560, 1440),
+        CanvasPreset("FB Cover", "1640×624", 1640, 624),
+        CanvasPreset("A4 Print", "1240×1754", 1240, 1754),
+        CanvasPreset("Biz Card", "1050×600", 1050, 600)
     )
 
     val textStylePresets: List<TextStylePreset> = listOf(

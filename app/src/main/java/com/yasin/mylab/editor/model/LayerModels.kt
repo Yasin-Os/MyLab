@@ -23,12 +23,26 @@ interface PainterLayer {
 
 enum class BackgroundMode { SOLID, GRADIENT, IMAGE, TRANSPARENT }
 
+enum class BgBlurMode(val label: String) {
+    NONE("None"),
+    GAUSSIAN("Gaussian"),
+    MOTION("Motion"),
+    PIXELATE("Pixelate"),
+    FROSTED("Frosted")
+}
+
 data class BackgroundConfig(
     var mode: BackgroundMode = BackgroundMode.SOLID,
     var solidColor: Int = Color.parseColor("#0F1F1A"),
     var gradientColors: IntArray = intArrayOf(Color.parseColor("#0F2922"), Color.parseColor("#0A1210")),
     var gradientAngle: Float = 135f,
-    var imagePath: String? = null
+    var isRadialGradient: Boolean = false,
+    var imagePath: String? = null,
+    var blurMode: BgBlurMode = BgBlurMode.NONE,
+    var blurStrength: Float = 0f, // 0..100
+    var bgRotation: Float = 0f,   // 0, 90, 180, 270
+    var bgFlipH: Boolean = false,
+    var bgFlipV: Boolean = false
 ) {
     fun deepCopy() = copy(gradientColors = gradientColors.clone())
     override fun equals(other: Any?): Boolean {
@@ -38,14 +52,26 @@ data class BackgroundConfig(
             solidColor == other.solidColor &&
             gradientColors.contentEquals(other.gradientColors) &&
             gradientAngle == other.gradientAngle &&
-            imagePath == other.imagePath
+            isRadialGradient == other.isRadialGradient &&
+            imagePath == other.imagePath &&
+            blurMode == other.blurMode &&
+            blurStrength == other.blurStrength &&
+            bgRotation == other.bgRotation &&
+            bgFlipH == other.bgFlipH &&
+            bgFlipV == other.bgFlipV
     }
     override fun hashCode(): Int {
         var r = mode.hashCode()
         r = 31 * r + solidColor
         r = 31 * r + gradientColors.contentHashCode()
         r = 31 * r + gradientAngle.hashCode()
+        r = 31 * r + isRadialGradient.hashCode()
         r = 31 * r + (imagePath?.hashCode() ?: 0)
+        r = 31 * r + blurMode.hashCode()
+        r = 31 * r + blurStrength.hashCode()
+        r = 31 * r + bgRotation.hashCode()
+        r = 31 * r + bgFlipH.hashCode()
+        r = 31 * r + bgFlipV.hashCode()
         return r
     }
 }
@@ -54,12 +80,21 @@ data class CanvasFilterConfig(
     var brightness: Float = 0f,     // -1f .. +1f
     var contrast: Float = 1f,       // 0.4f .. 2f
     var saturation: Float = 1f,     // 0f .. 2f
+    var warmth: Float = 0f,         // -1f .. +1f
     var sepia: Float = 0f,          // 0f .. 1f
     var grayscale: Boolean = false,
-    var vignette: Float = 0f        // 0f .. 1f
+    var vignette: Float = 0f,       // 0f .. 1f
+    var vignetteColor: Int = Color.BLACK,
+    var noiseAmount: Float = 0f,    // 0f .. 1f
+    var noiseMonochrome: Boolean = true,
+    var stripesOpacity: Float = 0f, // 0f .. 1f
+    var stripesSpacing: Float = 36f,
+    var stripesWidth: Float = 10f,
+    var stripesAngle: Float = 45f,
+    var stripesColor: Int = Color.WHITE
 ) {
     fun hasColorAdjustments(): Boolean =
-        brightness != 0f || contrast != 1f || saturation != 1f || sepia > 0f || grayscale
+        brightness != 0f || contrast != 1f || saturation != 1f || warmth != 0f || sepia > 0f || grayscale
 }
 
 enum class StrokeStyle(val label: String) {
@@ -417,6 +452,7 @@ data class ArrowLayer(
 data class PainterProject(
     var projectId: String? = null,
     var projectName: String = "Untitled Project",
+    var notes: String = "",
     var width: Int = 1080,
     var height: Int = 1080,
     var background: BackgroundConfig = BackgroundConfig(),
@@ -426,6 +462,7 @@ data class PainterProject(
     fun deepCopy(): PainterProject = PainterProject(
         projectId = projectId,
         projectName = projectName,
+        notes = notes,
         width = width,
         height = height,
         background = background.deepCopy(),
