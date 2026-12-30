@@ -10,7 +10,7 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { validate-wrappers: false }
-      - run: ./gradlew :app:assembleRelease :app:assembleDebug --stacktrace
+      - run: chmod +x gradlew && ./gradlew :app:assembleRelease :app:assembleDebug --stacktrace
       - uses: softprops/action-gh-release@v2
         if: github.event_name == 'push'
         with:
